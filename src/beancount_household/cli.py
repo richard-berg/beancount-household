@@ -1,0 +1,90 @@
+"""Tools for a household Beancount ledger."""
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import acemoney, checks, entries, paystubs
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="command", required=True)
+    c = sub.add_parser("paystub", help="print entries for pay stubs")
+    c.add_argument("--config", required=True, help="see examples/paystubs.toml")
+    c.add_argument("files", nargs="+")
+    c = sub.add_parser("check", help="check a ledger for problems Beancount doesn't catch")
+    c.add_argument("ledger")
+    c.add_argument("--limits", help="TOML file with the number of known problems to tolerate")
+    c = sub.add_parser("scan", help="look for secrets and source documents in the files git would commit")
+    c.add_argument("root", nargs="?", default=".")
+    c = sub.add_parser("convert-acemoney", help="build a ledger's history from an AceMoney XML export, then verify it")
+    c.add_argument("xml")
+    c.add_argument("out", help="ledger folder, containing main.beancount")
+    c.add_argument("--config", help="see examples/acemoney.toml")
+    c.add_argument("--db", default=":memory:", help="also keep the data in this SQLite file")
+    c.add_argument("--force", action="store_true", help="overwrite existing files; review the git diff for lost edits")
+    c = sub.add_parser("verify-acemoney", help="compare a ledger with an AceMoney XML export")
+    c.add_argument("xml")
+    c.add_argument("ledger")
+    c.add_argument("--config", help="see examples/acemoney.toml")
+    args = ap.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    problems = []
+    if args.command == "paystub":
+        problems = paystub(args.files, entries.load_config(args.config))
+    elif args.command == "check":
+        problems, notes, counts, n = checks.run(args.ledger, args.limits)
+        print(f"{n} transactions; " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+        for note in notes:
+            print(f"note: {note}")
+    elif args.command == "scan":
+        problems = list(checks.file_problems(args.root))
+    else:
+        problems = convert(ap, args)
+    for p in problems[:50]:
+        print(f"PROBLEM {p}", file=sys.stderr)
+    if len(problems) > 50:
+        print(f"... and {len(problems) - 50} more", file=sys.stderr)
+    return 1 if problems else 0
+
+
+def paystub(files, config):
+    problems = []
+    for f in files:
+        try:
+            stubs = paystubs.read(f)
+        except paystubs.StubError as e:
+            problems.append(str(e))
+            continue
+        for stub in stubs:
+            try:
+                print(entries.entry(stub, config))
+            except paystubs.StubError as e:
+                problems.append(str(e))
+    return problems
+
+
+def convert(ap, args):
+    config = acemoney.load_config(args.config)
+    if args.command == "convert-acemoney":
+        out = Path(args.out)
+        history, ledger = out / "history", out / "main.beancount"
+        if not ledger.exists():
+            ap.error(f"{ledger} doesn't exist; create it first, see the README")
+        if history.exists() and any(history.iterdir()) and not args.force:
+            ap.error(f"{history} already has files; use --force to overwrite them")
+        db = acemoney.to_sqlite(acemoney.read_xml(args.xml), args.db)
+        print(f"wrote {acemoney.write(db, out, config)} transactions")
+    else:
+        ledger = args.ledger
+        db = acemoney.to_sqlite(acemoney.read_xml(args.xml))
+    problems, checked, count = acemoney.verify(db, ledger, config)
+    print(f"{count} transactions, {checked} balances compared with AceMoney, {len(problems)} problems")
+    return problems
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

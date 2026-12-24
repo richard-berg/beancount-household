@@ -1,0 +1,5 @@
+# Only needed if your AceMoney file differs from the defaults in acemoney.py.
+income = ["Wages", "Investment Income", "Gift Received"]  # category names that start with these are income
+
+[groups]  # AceMoney account group -> ledger account; added to the defaults
+"Other property" = "Assets:Other"

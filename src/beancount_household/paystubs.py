@@ -1,0 +1,271 @@
+"""Read Workday (PDF, XLSX) and Gusto (PDF) pay stubs into checked, structured paychecks.
+
+Columns are found by position, because a lone number on a row may be either the
+current amount or the year-to-date amount. A stub that fails its own arithmetic
+raises StubError rather than producing a wrong entry.
+"""
+import re
+import warnings
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal as D
+from pathlib import Path
+
+import openpyxl
+import pdfplumber
+
+ZERO = D(0)
+NUM = re.compile(r"^-?\$?\(?[\d,]+\.\d+\)?$")
+SECTIONS = ("Earnings", "Employee Taxes", "Pre Tax Deductions", "Post Tax Deductions",
+            "Employer Paid Benefits", "Taxable Wages")
+
+
+class StubError(ValueError):
+    pass
+
+
+@dataclass
+class Stub:
+    source: str
+    page: int
+    kind: str
+    check_date: date
+    gross: D = ZERO
+    net: D = ZERO
+    current: dict = field(default_factory=dict)   # section -> {description: amount}
+    ytd: dict = field(default_factory=dict)
+    totals: dict = field(default_factory=dict)    # section -> stated current total
+    deposits: list = field(default_factory=list)  # (last four digits, amount)
+    text: str = ""  # used to recognise the employer
+
+    def total(self, section):
+        return sum(self.current.get(section, {}).values(), ZERO)
+
+    def check(self):
+        bad = []
+        for s, t in self.totals.items():
+            if self.total(s) != t:
+                bad.append(f"{s}: rows {self.total(s)} != stated {t}")
+        out = sum(self.total(s) for s in ("Employee Taxes", "Pre Tax Deductions", "Post Tax Deductions"))
+        if self.gross - out != self.net:
+            bad.append(f"gross {self.gross} - withheld {out} != net {self.net}")
+        paid = sum((a for _, a in self.deposits), ZERO)
+        if self.deposits and paid != self.net:
+            bad.append(f"deposits {paid} != net {self.net}")
+        if bad:
+            raise StubError(f"{self.source} p{self.page}: " + "; ".join(bad))
+        return self
+
+
+def num(s):
+    v = D(re.sub(r"[$,()]", "", s))
+    return -v if s.startswith("(") else v
+
+
+def lines(page):
+    rows: list[list[dict]] = []
+    for w in sorted(page.extract_words(keep_blank_chars=False, x_tolerance=1.5), key=lambda w: (w["top"], w["x0"])):
+        if rows and abs(rows[-1][0]["top"] - w["top"]) < 3:
+            rows[-1].append(w)
+        else:
+            rows.append([w])
+    return [sorted(r, key=lambda w: w["x0"]) for r in rows]
+
+
+def text(ws):
+    return " ".join(w["text"] for w in ws)
+
+
+def add(d, k, v):
+    if v is not None:
+        d[k] = d.get(k, ZERO) + v
+
+
+def tables(rows):
+    """Return (section, description, amount, ytd) rows from Workday tables.
+
+    Workday has two layouts. In the side-by-side one, numbers line up with the right
+    edge of their heading. In the full-width one, headings are centred and numbers sit
+    to the right of them, and long descriptions wrap onto the next line.
+    """
+    found: list[list] = []
+    active: list[tuple] = []
+    titles: list[dict] = []
+    for r in rows:
+        heads = [i for i, w in enumerate(r) if w["text"] == "Description"]
+        if heads and any(w["text"] == "YTD" for w in r):
+            active = []
+            wide = len(heads) == 1
+            for n, i in enumerate(heads):
+                last = n + 1 == len(heads)
+                seg = r[i:None if last else heads[n + 1]]
+                x0 = 0 if wide else seg[0]["x0"] - 3
+                x1 = 1e9 if last else r[heads[n + 1]]["x0"] - 3
+                name = text([w for w in titles if x0 <= w["x0"] < x1])
+                sec = next((s for s in SECTIONS if name.startswith(s)), None)
+                col = {w["text"]: w["x1"] for w in seg}
+                active.append((sec, x0, x1, col.get("Amount"), col["YTD"], wide))
+            continue
+        titles = r
+        if heads or re.match(r"(Federal State|Withholding|Payment Information|Absences)", text(r)):
+            active = []
+            continue
+        for sec, x0, x1, xa, xy, wide in active:
+            seg = [w for w in r if x0 <= w["x0"] < x1]
+            if not sec or not seg:
+                continue
+            a = y = first = None
+            for w in seg:
+                if not NUM.match(w["text"]):
+                    continue
+                first = first or w
+                if wide:
+                    if w["x1"] >= xy: y = num(w["text"])
+                    elif xa and w["x1"] >= xa: a = num(w["text"])
+                elif abs(w["x1"] - xy) < 6: y = num(w["text"])
+                elif xa and abs(w["x1"] - xa) < 6: a = num(w["text"])
+            label = text([w for w in seg if not first or w["x1"] < first["x0"]])
+            label = re.sub(r"\s*\d\d/\d\d/\d{4}.*$", "", label).strip(" -")
+            label = re.sub(r"(\s+[\d.]+)+$", "", label)
+            if first is None:
+                if wide and label and found and found[-1][0] == sec and found[-1][1] != "Total:" and label not in SECTIONS:
+                    found[-1][1] += " " + label
+            elif a is not None or y is not None:
+                found.append([sec, label, a, y])
+    return found
+
+
+def workday(path):
+    out = []
+    with pdfplumber.open(path) as pdf:
+        pages = [lines(p) for p in pdf.pages]
+    groups = []
+    for n, rows in enumerate(pages, 1):
+        if any(re.search(r"\d\d/\d\d/\d{4} \d\d/\d\d/\d{4} \d\d/\d\d/\d{4}", text(r)) for r in rows):
+            groups.append((n, list(rows)))
+        elif groups:
+            groups[-1][1].extend(rows)
+    for n, rows in groups:
+        s = None
+        header = "\n".join(text(r) for r in rows[:15])
+        for r in rows:
+            t = text(r)
+            m = re.search(r"\d\d/\d\d/\d{4} \d\d/\d\d/\d{4} (\d\d/\d\d/\d{4})", t)
+            if m and not s:
+                s = Stub(path, n, "workday", datetime.strptime(m[1], "%m/%d/%Y").date(), text=header)
+            if s is None:
+                continue
+            m = re.match(r"Current ([\d,.]+) [\d,.]+ [\d,.]+ [\d,.]+ ([\d,.]+)$", t)
+            if m:
+                s.gross, s.net = num(m[1]), num(m[2])
+            m = re.search(r"\*{4,}(\d{4}) (?:([\d,]+\.\d\d) USD|([\d,]+\.\d\d))", t)
+            if m:
+                s.deposits.append((m[1], num(m[2] or m[3])))
+        if s is None:
+            continue
+        for sec, label, a, y in tables(rows):
+            if label in ("Total:",) + SECTIONS:
+                if a is not None:
+                    s.totals[sec] = a
+                continue
+            add(s.current.setdefault(sec, {}), label, a)
+            add(s.ytd.setdefault(sec, {}), label, y)
+        out.append(s)
+    return out
+
+
+def gusto(path):
+    with pdfplumber.open(path) as pdf:
+        page = pdf.pages[0]
+        rows, full = lines(page), page.extract_text()
+    day = re.search(r"Pay Day: (\w+ \d+, \d{4})", full)
+    if not day:
+        raise StubError(f"{path}: no pay day found")
+    s = Stub(path, 1, "gusto", datetime.strptime(day[1], "%b %d, %Y").date(), text=full[:600])
+    sec, right = None, 1e9
+    names = {"Employee Gross Earnings": "Earnings", "Employee Taxes Withheld": "Employee Taxes",
+             "Employee Deductions": "Pre Tax Deductions", "Employer Contributions": None, "Summary": "Summary", "Sick Policy": None}
+    summary = {}
+    for r in rows:
+        t = text(r)
+        hit = next((k for k in names if t.startswith(k)), None)
+        if hit:
+            sec = names[hit]
+            right = next((w["x0"] - 3 for w in r if w["text"] == "Employer" and w["x0"] > 100), 1e9) if hit == "Employee Taxes Withheld" else 1e9
+            continue
+        if not sec:
+            continue
+        seg = [w for w in r if w["x0"] < right]
+        vals = [w for w in seg if re.match(r"^\$[\d,]+\.\d\d$", w["text"])]
+        if len(vals) < 2:
+            continue
+        cur, ytd = num(vals[-2]["text"]), num(vals[-1]["text"])
+        label = re.sub(r"\s+\d[\d.]*$", "", text([w for w in seg if w["x1"] < vals[0]["x0"]])).strip()
+        if sec == "Summary":
+            summary[label] = cur
+        elif label.startswith("Totals"):
+            s.totals[sec] = cur
+        else:
+            add(s.current.setdefault(sec, {}), label, cur)
+            add(s.ytd.setdefault(sec, {}), label, ytd)
+    s.gross, s.net = summary["Gross Earnings"], summary["Net Pay"]
+    s.totals["Employee Taxes"] = summary["Taxes"]
+    s.totals["Pre Tax Deductions"] = summary["Pre-Tax Deductions/Contributions"] + summary["Post-Tax Deductions/Contributions"]
+    flat = re.sub(r"\s+", " ", full.split("Employee Gross Earnings")[0])
+    s.deposits = [(a, num(b)) for a, b in re.findall(r"\( ?\. \. \. (\d{4}) ?\): ?.{0,60}?(\$[\d,]+\.\d\d)", flat)]
+    return s
+
+
+def workday_xlsx(path):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        sheet = openpyxl.load_workbook(path, data_only=True).worksheets[0]
+    found: dict = {}
+    title, header = None, None
+    for row in sheet.iter_rows(values_only=True):
+        cells = list(row)
+        while cells and cells[-1] in (None, ""):
+            cells.pop()
+        if not cells:
+            continue
+        if len(cells) == 1 and isinstance(cells[0], str) and (header is None or found.get(title) or title is None):
+            title, header = cells[0], None
+        elif header is None:
+            header = cells
+            found[title] = []
+        else:
+            found[title].append(dict(zip(header, cells, strict=False)))
+    missing = {"Payslip Information", "Current and YTD Totals", "Earnings", "Payment Information"} - set(found)
+    if missing:
+        raise StubError(f"{path}: incomplete Workday export, no {', '.join(sorted(missing))}; download it again")
+
+    def amt(v):
+        return None if v in (None, "") else D(str(v)).quantize(D("0.01"))
+
+    when = datetime.strptime(found["Payslip Information"][0]["Check Date"], "%m/%d/%Y").date()
+    s = Stub(str(path), 1, "workday", when, text=str(found["Company Information"][0]["Name"]))
+    now = next(r for r in found["Current and YTD Totals"] if r["Balance Period"] == "Current")
+    s.gross, s.net = amt(now["Gross Pay"]), amt(now["Net Pay"])
+    for sec in ("Pre Tax Deductions", "Employee Taxes", "Post Tax Deductions"):
+        s.totals[sec] = amt(now[sec])
+    for sec in SECTIONS:
+        for r in found.get(sec, []):
+            add(s.current.setdefault(sec, {}), r["Description"], amt(r.get("Amount")))
+            add(s.ytd.setdefault(sec, {}), r["Description"], amt(r.get("YTD")))
+    for r in found["Payment Information"]:
+        s.deposits.append((r["Account Number"][-4:], amt(r["Amount in Pay Group Currency"])))
+    return [s]
+
+
+def read(path):
+    """Return every pay stub in a file."""
+    path = str(path)
+    if Path(path).suffix.lower() == ".xlsx":
+        return workday_xlsx(path)
+    with pdfplumber.open(path) as pdf:
+        t = pdf.pages[0].extract_text() or ""
+    if "Earnings Statement" in t and "Pay Day:" in t:
+        return [gusto(path)]
+    if "Pay Period Begin" in t and "Post Tax Deductions" in t:
+        return workday(path)
+    raise StubError(f"{path}: not a Workday or Gusto stub")

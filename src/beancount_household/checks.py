@@ -1,0 +1,82 @@
+"""Checks to run before every commit and in CI.
+
+Beancount itself catches entries that don't balance and statement balances that don't match.
+These catch what it can't. Known problems are counted against limits in a TOML file: the check
+fails when a count goes up, and asks you to lower the limit when it goes down.
+"""
+
+import collections
+import re
+import subprocess
+import tomllib
+from pathlib import Path
+
+from beancount import loader
+from beancount.core import data
+
+IDS = ("ace_id", "paystub", "bank_id")  # each value may appear on one transaction only
+CARD_PAYMENT = re.compile(r"(?i)\b(auto ?pay(ment)?|payment[ -]+thank you|thank you|online payment|payment received|epayment|e-payment)\b")
+SOURCE_FILES = (".pdf", ".xlsx", ".xml", ".amj", ".db")
+SECRETS = {
+    "Social Security number": re.compile(r"(?<![\d-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])"),
+    "password": re.compile(r"""(?i)\b(password|passwd|pwd)["']?\s*[:=]\s*["'][^"']+["']"""),
+    "private key or token": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}|https?://[^\s/:\"']+:[^\s/@\"']+@"),
+}
+
+
+def ledger_problems(entries):
+    """Return (errors, counts of tolerated problems)."""
+    errors: list[str] = []
+    counts: collections.Counter[str] = collections.Counter()
+    seen: dict[str, set] = collections.defaultdict(set)
+    closed = {e.account for e in entries if isinstance(e, data.Close)}
+    for e in entries:
+        if isinstance(e, data.Open) and e.account.startswith(("Assets:", "Liabilities:")) and "owner" not in e.meta:
+            counts["accounts_without_owner"] += e.account not in closed
+        if not isinstance(e, data.Transaction):
+            continue
+        for key in IDS:
+            value = e.meta.get(key)
+            if value and value in seen[key]:
+                errors.append(f"{e.date} {e.payee}: {key} {value!r} was already imported")
+            seen[key].add(value)
+        accounts = {p.account for p in e.postings}
+        counts["uncategorized"] += any(a.endswith(":Uncategorized") for a in accounts)
+        counts["import_discrepancies"] += "Equity:Import-Discrepancy" in accounts
+        paid_card = any(p.account.startswith("Liabilities:Cards:") and p.units and (p.units.number or 0) > 0 for p in e.postings)
+        if paid_card and CARD_PAYMENT.search(f"{e.payee} {e.narration}") and any(a.startswith(("Expenses:", "Income:")) for a in accounts):
+            counts["card_payments_with_category"] += 1
+    return errors, counts
+
+
+def file_problems(root):
+    """Look through the files git would commit for source documents and secrets."""
+    files = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root, capture_output=True, check=True)
+    for name in filter(None, files.stdout.decode().split("\0")):
+        path = Path(root, name)
+        if not path.is_file():
+            continue
+        if path.suffix.lower() in SOURCE_FILES:
+            yield f"{name}: source documents stay out of git"
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            for kind, pattern in SECRETS.items():
+                if pattern.search(line):
+                    yield f"{name}:{n}: looks like a {kind}"
+
+
+def run(ledger, limits_file=None):
+    """Check a ledger. Without a limits file, no known problems are tolerated."""
+    entries, errors, _ = loader.load_file(str(ledger))
+    problems = [f"{e.source.get('filename', '?')}:{e.source.get('lineno', '?')}: {e.message}" for e in errors]
+    more, counts = ledger_problems(entries)
+    problems += more
+    limits = tomllib.loads(Path(limits_file).read_text(encoding="utf-8")) if limits_file else {}
+    notes = []
+    for name in sorted(set(counts) | set(limits)):
+        have, limit = counts[name], limits.get(name, 0)
+        if have > limit:
+            problems.append(f"{name}: {have}, up from {limit}")
+        elif have < limit:
+            notes.append(f"{name}: {have}, down from {limit}; lower the limit in {limits_file}")
+    return problems, notes, counts, sum(isinstance(e, data.Transaction) for e in entries)

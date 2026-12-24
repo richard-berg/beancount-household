@@ -1,0 +1,15 @@
+# Copy this next to your ledger and fill in your own accounts.
+[banks]  # last four digits of the account number -> ledger account
+"1111" = "Assets:Bank:Checking"
+
+[[employer]]
+match = "Acme"          # text that identifies the employer on the stub
+payee = "Acme"
+gross = "Income:Wages:Gross-Pay"
+employer_match = "Income:Wages:Employer-Matching"
+noncash_earnings = ["Imputed Income"]   # taxed, but not part of gross or net
+ignored_benefits = ["Employer Dental"]
+
+[employer.lines]        # stub line -> ledger account
+"Federal Withholding" = "Expenses:Taxes:Federal"
+"401k" = "Assets:Investments:401k"

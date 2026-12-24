@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+*.picklecache
+
+# Real financial documents never belong here
+*.pdf
+*.xlsx
+*.xps
+*.xml
+*.amj
+*.db
