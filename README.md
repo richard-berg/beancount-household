@@ -49,3 +49,7 @@ The export contains your online banking passwords. The converter ignores them, b
     uv run pytest
 
 All test data is made up. See `AGENTS.md` for the rules.
+
+## License
+
+MIT. Beancount, which most of these tools import, is GPL-2.0; keep that in mind if you distribute them together.

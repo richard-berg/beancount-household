@@ -8,6 +8,8 @@
 - Reject what you don't understand. An importer that meets an unknown line, or numbers that don't add up, raises an
   error that says what to fix. It never guesses or drops a line.
 - Only `convert-acemoney` writes to a ledger today. Other tools print entries.
+- This repo is MIT. Never copy or adapt code from GPL projects, including Beancount and beancount_reds_importers.
+  Importing Beancount as a dependency is fine.
 - Every bug fix comes with a test that fails without it.
 
 Before finishing, run:

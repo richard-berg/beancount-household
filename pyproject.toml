@@ -7,6 +7,8 @@ name = "beancount-household"
 version = "0.1.0"
 description = "Tools for a household Beancount ledger: pay stubs, ownership, checks, and conversion from AceMoney"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["beancount>=3.2", "openpyxl>=3.1", "pdfplumber>=0.11"]
 
