@@ -126,3 +126,45 @@ def test_refuses_bad_file_names_and_empty_lists(run):  # noqa: F811
     assert "must end in .ics" in run("calendar", "due.json")[2] and due.load("due.json")["items"]
     with pytest.raises(due.DueError, match="empty"):
         export()
+
+
+def test_calendar_default_cannot_overwrite_the_list(run, tmp_path):  # noqa: F811
+    path = tmp_path / "Acme.ics"
+    due.save(path, {"version": 1, "items": [item(step())]})
+    before = path.read_bytes()
+
+    code, _, err = run("--file", "Acme.ics", "calendar")
+    assert path.read_bytes() == before
+    assert code == 1 and "overwrite the due list" in err
+
+    assert run("--file", "Acme.ics", "calendar", "events.ics")[0] == 0
+    assert (tmp_path / "events.ics").read_bytes().endswith(b"END:VCALENDAR\r\n")
+    assert path.read_bytes() == before
+
+
+def test_calendar_symlink_cannot_overwrite_the_list(run, tmp_path):  # noqa: F811
+    path = tmp_path / "due.json"
+    due.save(path, {"version": 1, "items": [item(step())]})
+    before = path.read_bytes()
+    (tmp_path / "Acme.ics").symlink_to(path)
+
+    code, _, err = run("calendar", "Acme.ics")
+    assert path.read_bytes() == before
+    assert code == 1 and "overwrite the due list" in err
+
+
+def test_calendar_rejects_symlink_created_during_export(run, tmp_path, monkeypatch):  # noqa: F811
+    path = tmp_path / "due.json"
+    due.save(path, {"version": 1, "items": [item(step())]})
+    before = path.read_bytes()
+    real_export = due_calendar.export
+
+    def export_then_link(data, now):
+        result = real_export(data, now)
+        (tmp_path / "Acme.ics").symlink_to(path)
+        return result
+
+    monkeypatch.setattr(due_calendar, "export", export_then_link)
+    code, _, err = run("calendar", "Acme.ics")
+    assert path.read_bytes() == before
+    assert code == 1 and "overwrite the due list" in err
