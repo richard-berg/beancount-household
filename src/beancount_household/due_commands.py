@@ -123,8 +123,8 @@ def show(args):
 
 
 def add(args):
-    exists = Path(args.file).exists()
-    data: dict[str, Any] = due.load(args.file) if exists else {"version": due.VERSION, "items": []}
+    existed = Path(args.file).exists()
+    data: dict[str, Any] = due.load(args.file) if existed else {"version": due.VERSION, "items": []}
     given = (args.name, args.type, args.date, args.text)
     if None not in given:
         if args.owner is None:
@@ -141,8 +141,9 @@ def add(args):
         raise DueError("give a name, type, date and text, or nothing at all to be asked for each part")
     else:
         item = ask_for_item(data)
-        if exists:
-            data = due.load(args.file)  # someone may have changed it while the questions were answered
+        # Reload a list created or changed during the questions, and fail if the original disappeared.
+        if existed or Path(args.file).exists():
+            data = due.load(args.file)
     item["id"] = new_id(data, item["name"])
     data["items"].append(item)
     due.save(args.file, data)

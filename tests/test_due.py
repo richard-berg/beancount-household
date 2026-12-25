@@ -146,6 +146,27 @@ def test_stopping_or_saying_no_saves_nothing(run):
     assert os.listdir() == []
 
 
+def answers_creating_list_at_confirmation(contents):
+    yield from OFFER[:-1]
+    Path("due.json").write_bytes(contents)
+    yield OFFER[-1]
+
+
+def test_add_preserves_list_created_during_questions(run):
+    existing = item(step(), id="acme-bank-bonus", name="Acme Bank bonus", owner="Pat")
+    contents = json.dumps({"version": 1, "items": [existing]}).encode()
+    assert run("add", answers=answers_creating_list_at_confirmation(contents))[0] == 0
+    added = {**due.load(EXAMPLE)["items"][0], "id": "acme-bank-bonus-2"}
+    assert due.load("due.json")["items"] == [existing, added]
+
+
+def test_add_rejects_invalid_list_created_during_questions(run):
+    contents = b'{"version": 2, "items": []}\n'
+    code, _, err = run("add", answers=answers_creating_list_at_confirmation(contents))
+    assert Path("due.json").read_bytes() == contents
+    assert code == 1 and "due.json: version 2 isn't supported, only 1" in err
+
+
 def test_hash_is_ordinary_text(run):
     run("add", "Example Card #4", "check", "2030-03-01", "ask about #1 after #2; then + wait", "--owner", "Sam", "--source", "note #7")
     out = run()[1]
