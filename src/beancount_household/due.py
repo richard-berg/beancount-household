@@ -69,16 +69,18 @@ def save(path, data):
     write_text(path, json.dumps(ordered, indent=2, ensure_ascii=False) + "\n")
 
 
-def write_text(path, text):
+def write_text(path, text, *, protect_list=None):
     """Replace the file in one step, so a failure leaves the old file as it was."""
-    path = Path(path).resolve()
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
+    destination = Path(path).resolve()
+    if protect_list is not None and destination.exists() and destination.samefile(protect_list):
+        raise DueError(f"{path} would overwrite the due list. Choose a different .ics file")
+    fd, temp = tempfile.mkstemp(dir=destination.parent, prefix=destination.name, suffix=".tmp")
     try:
         with open(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(temp, path)
+        os.replace(temp, destination)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temp)

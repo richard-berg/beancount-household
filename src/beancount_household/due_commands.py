@@ -260,7 +260,7 @@ def calendar(args):
     if out.suffix.lower() != ".ics":
         raise DueError(f"{out} must end in .ics")
     text, count, numbered = due_calendar.export(due.load(args.file), datetime.datetime.now(datetime.UTC))
-    due.write_text(out, text)
+    due.write_text(out, text, protect_list=args.file)
     lines = [f"Wrote {due.plural(count, 'event')} to {out.resolve()}"]
     if numbered:
         lines += ["Amounts were left out. These titles still have a number, in case one is an amount:", *(f"  {t}" for t in numbered)]
