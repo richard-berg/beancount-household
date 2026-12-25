@@ -420,6 +420,16 @@ def test_money_tied_up_and_when_it_is_free():
     assert "Tied up in holds: $5,250.50. Free: $250.50 now (Thing), $5,000 2030-12-31 (Thing)" in out
     assert "Tied up" not in view(item(step()))
 
+    out = view(item(
+        hold(2, "2030-12-31", "80.75"),
+        hold(1, "2030-12", "1200.30"),
+        step(3),
+        hold(4, "2030-12-31", "9", after=3),
+    ))
+    assert [line for line in out.splitlines() if line.startswith("Tied up in holds:")] == [
+        "Tied up in holds: $1,281.05. Free: $1,200.30 2030-12-31 (Thing), $80.75 2030-12-31 (Thing)"
+    ]
+
 
 # --- the file ---
 

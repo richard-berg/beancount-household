@@ -416,8 +416,9 @@ def spending_warning(data, today):
 
 def tied_up(data, today):
     """Money in holds that have started, and when each is free."""
-    holds = sorted((resolve(item, s), item["name"], s) for item in data["items"] for s in open_steps(item)
-                   if "held" in s and not is_blocked(item, s))
+    holds = [(resolve(item, s), item["name"], s) for item in data["items"] for s in open_steps(item)
+             if "held" in s and not is_blocked(item, s)]
+    holds.sort(key=lambda hold: (hold[0], hold[1], hold[2]["id"]))
     if not holds:
         return None
     total = sum((Decimal(s["held"]) for *_, s in holds), Decimal(0))
