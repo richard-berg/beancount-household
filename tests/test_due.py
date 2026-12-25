@@ -12,10 +12,10 @@ from beancount_household import cli, due, due_commands
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "due.json"
 OFFER = [  # what someone types at the questions, for the offer in issue 10
-    "Acme Bank bonus", "Sam", "400", "acme.example/bonus", "unconfirmed",
+    "Acme Bank bonus", "Sam", "400", "acme.example/bonus", "unconfirmed", "",
     "check", "ask if past customers qualify", "2030-02-15",
-    "do by", "open the account", "1", "2030-03-15",
-    "do by", "move in 5000", "2", "45d",
+    "do by", "open the account", "", "1", "2030-03-15",
+    "do by", "move in 5000", "", "2", "45d",
     "expect by", "bonus paid", "3", "2030-08-31",
     "hold until", "keep the money in the new account", "5000", "3", "2031-03",
     "", "y",
@@ -121,7 +121,7 @@ def test_commands_build_the_same_offer_as_the_questions(run):
 
 
 def test_wrong_answers_are_asked_again(run):
-    answers = ["Refund", "Sam", "4.5", "4.50", "", "soon", "", "ex", "exp", "expect", "Acme pays", "2030-02-30", "+5d", "2030-03", "", ""]
+    answers = ["Refund", "Sam", "4.5", "4.50", "", "soon", "", "daily", "", "ex", "exp", "expect", "Acme pays", "2030-02-30", "+5d", "2030-03", "", ""]
     assert run("add", answers=answers)[0] == 0
     assert due.load("due.json")["items"][0] == {
         "id": "refund", "name": "Refund", "owner": "Sam", "amount": "4.50", "state": "planned",
@@ -131,7 +131,7 @@ def test_wrong_answers_are_asked_again(run):
 
 def test_owner_defaults_to_the_last_one(run):
     run("add", "A", "check", "2030-03-01", "x", "--owner", "Pat")
-    run("add", answers=["B", "", "", "", "waiting", "Kim", "check", "x", "2030-03-01", "", ""])
+    run("add", answers=["B", "", "", "", "waiting", "Kim", "", "check", "x", "2030-03-01", "", ""])
     assert due.load("due.json")["items"][1]["owner"] == "Pat" and "waiting on Kim" in run("show", "B")[1]
 
 
@@ -196,6 +196,8 @@ def test_change_give_up_and_undo(run):
     (["step", "acme-bank-bonus", "do-by", "2030-03-01", "x", "--held", "5"], "only a 'hold until' step"),
     (["add", "C", "check", "2030-03-01", "x"], "--owner is needed"),
     (["add", "C"], "or nothing at all"),
+    (["step", "acme-bank-bonus", "check", "2030-03-01", "x", "--kind", "credit"], "--kind needs --target"),
+    (["progress", "acme-bank-bonus", "5"], "has 0 unfinished targets"),
 ])
 def test_refused_changes_leave_the_file_alone(run, args, message):
     run("add", answers=OFFER)
@@ -215,7 +217,7 @@ def test_sections_by_date():
     days = {1: "2030-02-07", 2: "2030-02-08", 3: "2030-02-22", 4: "2030-02-23", 5: "2030-04-09", 6: "2030-04-10"}
     thing = item(*(step(n, d) for n, d in days.items()))
     assert sections(view(thing)) == {"Overdue": ["thing 1"], "Next 14 days": ["thing 2", "thing 3"], "Next 60 days": ["thing 4", "thing 5"]}
-    assert "1 step later" in view(thing) and sections(view(thing, everything=True))["Later"] == ["thing 6"]
+    assert "1 more step later" in view(thing) and sections(view(thing, everything=True))["Later"] == ["thing 6"]
     assert "1 day late" in view(thing) and "today" in view(thing) and "in 14 days" in view(thing)
 
 
@@ -250,6 +252,175 @@ def test_shift(start, count, unit, end):
     assert str(due.shift(datetime.date.fromisoformat(start), count, unit)) == end
 
 
+# --- repeats ---
+
+
+def repeating(*steps, repeats="monthly", **fields):
+    return item(*steps, repeats=repeats, **fields)
+
+
+@pytest.mark.parametrize("repeats, date, day, expected", [
+    ("monthly", "2030-01-31", None, ["2030-02-28", "2030-03-31", "2030-04-30"]),
+    ("monthly", "2030-01-30", None, ["2030-02-28", "2030-03-30", "2030-04-30", "2030-05-30"]),
+    ("monthly", "2030-04-30", 31, ["2030-05-31", "2030-06-30"]),
+    ("monthly", "2030-04-30", 30, ["2030-05-30", "2030-06-30", "2030-07-30"]),
+    ("quarterly", "2030-06-30", 31, ["2030-09-30", "2030-12-31", "2031-03-31"]),
+    ("twice a year", "2030-06-30", 31, ["2030-12-31", "2031-06-30"]),
+    ("yearly", "2030-12-31", None, ["2031-12-31"]),
+    ("yearly", "2031-02-28", 31, ["2032-02-29", "2033-02-28"]),
+    ("yearly", "2031-02-28", 28, ["2032-02-28", "2033-02-28"]),
+    ("membership year", "2030-04-12", None, ["2031-04-12", "2032-04-12"]),
+])
+def test_dates_of_later_periods(repeats, date, day, expected):
+    thing = repeating(step(1, date, "expires", **({"day": day} if day else {})), repeats=repeats)
+    got = []
+    for _ in expected:
+        due.next_period(thing)
+        due.check_item(thing)
+        got.append(thing["steps"][0]["date"])
+    assert got == expected
+
+
+def test_month_only_and_relative_dates_repeat():
+    thing = repeating(step(1, "2030-11-15"), step(2, "+10d", after=1), step(3, "2030-11", "expect by", after=2))
+    due.next_period(thing)
+    assert [s["date"] for s in thing["steps"]] == ["2030-12-15", "+10d", "2030-12"]
+
+
+def test_unclear_month_end_must_be_settled(run):
+    args = ["add", "Credit", "expires", "2030-06-30", "use it", "--owner", "Sam", "--repeats", "twice-a-year"]
+    assert "--month-end yes or no" in run(*args)[2]
+    assert run(*args, "--month-end", "yes")[0] == 0
+    run("skip", "credit")
+    assert due.load("due.json")["items"][0]["steps"][0]["date"] == "2030-12-31"
+    run("add", answers=["Dues", "", "", "", "", "monthly", "do", "pay", "", "2030-04-30", "no", "", ""])
+    assert due.load("due.json")["items"][1]["steps"][0]["day"] == 30
+
+
+def test_finishing_a_period_brings_up_the_next_when_it_starts(run, on):
+    run("add", "Credit", "expires", "2030-03-31", "use it", "--owner", "Sam", "--repeats", "quarterly", "--state", "unconfirmed")
+    out = run("done", "credit", "1")[1]
+    assert "expires 2030-06-30: use it" in out and "Last period: done 2030-02-08. 1 period so far." in out and "planned" in out
+    assert run()[1].startswith("Nothing overdue")  # this quarter's is used, and the next hasn't started
+    on("2030-03-31")
+    assert sections(run()[1]) == {}
+    on("2030-05-15")
+    out = run()[1]
+    assert sections(out) == {"Next 60 days": ["credit 1"]} and "repeats quarterly" in out
+
+
+def test_done_by_mistake_goes_back_a_period(run):
+    run("add", "Bill", "do-by", "2030-02-15", "pay it", "--owner", "Sam", "--repeats", "monthly", "--target", "90", "--kind", "credit")
+    run("progress", "bill", "40")
+    before = Path("due.json").read_bytes()
+    run("done", "bill", "1")
+    assert Path("due.json").read_bytes() != before
+    run("change", "bill", "1", "--not-done")
+    assert Path("due.json").read_bytes() == before
+    run("done", "bill", "1")
+    run("progress", "bill", "5")
+    assert "already changed" in run("change", "bill", "1", "--not-done")[2]
+
+
+def test_catching_up_after_months_away(run, on):
+    run("add", "Credit", "expires", "2030-01-31", "use it", "--owner", "Sam", "--repeats", "monthly")
+    on("2030-05-10")
+    out = run("show", "--today", "2030-05-10")[1]
+    assert sections(out) == {"Overdue": ["credit 1"]} and "4 periods missed" in out and "due skip credit --missed" in out
+    run("skip", "credit", "away", "--missed")
+    got = due.load("due.json")["items"][0]
+    assert got["steps"][0]["date"] == "2030-05-31" and [p["skipped"] for p in got["history"]] == ["away"] * 4
+    assert "no period is over yet" in run("skip", "credit", "--missed")[2]
+
+
+def test_missed_periods_count_from_the_right_day():
+    thing = repeating(step(1, "2030-02-28", "expires", day=31))
+    assert due.periods_missed(thing, datetime.date(2030, 3, 31)) == 1  # March's ends on the 31st, not the 28th
+    assert due.periods_missed(thing, datetime.date(2030, 4, 1)) == 2
+
+
+def test_only_repeating_items_skip(run):
+    run("add", "Bill", "do-by", "2030-02-15", "pay it", "--owner", "Sam")
+    assert "due give-up bill" in run("skip", "bill")[2]
+    run("change", "bill", "--repeats", "yearly")
+    assert "never arrives for good" in run("change", "bill", "--state", "arrived")[2]
+    assert run("skip", "bill")[0] == 0
+
+
+# --- targets ---
+
+
+def target(number=1, date="2030-04-19", amount="3000", kind="spending", **fields):
+    return step(number, date, target=amount, kind=kind, **fields)
+
+
+def test_progress_and_weekly_pace(run):
+    run("add", "Card bonus", "do-by", "2030-04-19", "spend on the card", "--owner", "Sam", "--target", "3,000")
+    assert "$3,000 target, no progress entered; $3,000 left, $300 a week" in run()[1]  # 70 days
+    run("progress", "card", "$1,200.50", "--on", "2030-02-05")
+    out = run()[1]
+    assert "$1,200.50 of $3,000 as of 2030-02-05; $1,799.50 left, $180 a week" in out
+    assert sections(out) == {"Targets further out": ["card-bonus 1"]}  # 70 days away, but too soon to forget
+    run("progress", "card", "3000")
+    assert "reached, so mark it done" in run()[1]
+    assert "future" in run("progress", "card", "1", "--on", "2030-02-09")[2]
+
+
+@pytest.mark.parametrize("kind", due.KINDS)
+def test_target_kinds(run, kind):
+    run("add", "Plan", "expires", "2030-12-31", "reach it", "--owner", "Sam", "--target", "1500", "--kind", kind, "--repeats", "yearly")
+    run("progress", "plan", "0")
+    assert f"{kind} target $1,500, $0 as of 2030-02-08" in run("show", "plan")[1]
+    assert "$1,500 left" in run()[1]
+
+
+def test_no_pace_in_the_last_week_or_after():
+    assert "$3,000 left\n" in view(item(target(date="2030-02-15"))) + "\n"
+    assert "a week" not in view(item(target(date="2030-02-01")))
+
+
+def test_progress_needs_to_know_which_target(run):
+    run("add", "Two", "do-by", "2030-03-01", "a", "--owner", "Sam", "--target", "10")
+    run("step", "two", "do-by", "2030-03-02", "b", "--target", "20")
+    run("step", "two", "check", "2030-03-02", "c")
+    assert "2 unfinished targets; add --step" in run("progress", "two", "5")[2]
+    assert "step 3 has no unfinished target" in run("progress", "two", "5", "--step", "3")[2]
+    assert run("progress", "two", "5", "--step", "2")[0] == 0
+    run("change", "two", "2", "--target", "none")
+    assert set(due.load("due.json")["items"][0]["steps"][1]) == {"id", "type", "text", "date"}
+    assert "--kind needs --target" in run("change", "two", "2", "--kind", "credit")[2]
+
+
+def test_warning_when_targets_need_more_than_the_monthly_amount(run):
+    run("add", "Card A", "do-by", "2030-04-09", "spend", "--owner", "Sam", "--target", "3000")  # 60 days: 1500 in the next 30
+    run("add", "Card B", "do-by", "2030-02-20", "spend", "--owner", "Sam", "--target", "1000")  # due sooner: all of it
+    run("add", "Plan", "do-by", "2030-02-20", "reach it", "--owner", "Sam", "--target", "9000", "--kind", "deductible")
+    assert "Warning" not in run()[1]
+    run("limit", "2,500")
+    assert "Warning" not in run()[1]
+    run("limit", "2499")
+    assert "spending targets need $2,500 in the next 30 days, over your $2,499: Card A, Card B" in run()[1]
+    run("progress", "card a", "500")
+    assert "Warning" not in run()[1]
+    run("limit", "none")
+    assert "monthly_spending" not in due.load("due.json")
+
+
+def test_waiting_targets_do_not_count_yet():
+    data = {"version": 1, "monthly_spending": "100", "items": [item(step(1), target(2, after=1))]}
+    due.validate(data)
+    assert due.spending_warning(data, datetime.date(2030, 2, 8)) is None
+
+
+def test_money_tied_up_and_when_it_is_free():
+    def hold(number, date, held, **fields):
+        return step(number, date, "hold until", held=held, **fields)
+
+    out = view(item(hold(1, "2030-12", "5000"), hold(2, "2030-02-01", "250.50"), step(3), hold(4, "2031-01-01", "9", after=3)))
+    assert "Tied up in holds: $5,250.50. Free: $250.50 now (Thing), $5,000 2030-12-31 (Thing)" in out
+    assert "Tied up" not in view(item(step()))
+
+
 # --- the file ---
 
 
@@ -282,6 +453,21 @@ def test_shift(start, count, unit, end):
     (item(step(unconfirmed=False)), "unconfirmed must be true"),
     ({"id": "thing", "name": "Thing"}, "owner is missing"),
     ("Thing", "item 1: expected a record"),
+    (repeating(step(), repeats="daily"), "Thing: unknown repeat 'daily'"),
+    (repeating(step(), repeats=["monthly"]), "unknown repeat"),
+    (repeating(step(date="2030-06-30")), "--month-end yes or no"),
+    (repeating(step(date="2030-06-30", day=29)), "day is only for"),
+    (repeating(step(date="2030-06-15", day=31)), "day is only for"),
+    (repeating(step(), history=[{"steps": []}]), "history, period 1: needs its steps"),
+    (repeating(step(), history=[{"steps": [{"id": 1, "date": "2030-02-30"}]}]), "history, period 1: invalid date"),
+    (repeating(step(), history=[{"steps": [{"id": 1, "date": "2030-02-01", "text": "x"}]}]), "unknown field 'text'"),
+    (item(target(amount="0")), "target must be dollars"),
+    (item(target(kind="points")), "unknown kind of target"),
+    (item(target(type="check")), "can have a target"),
+    (item(step(target="5")), "a target needs a kind"),
+    (item(step(progress="5", progress_on="2030-02-01")), "progress needs a target"),
+    (item(target(progress="5")), "progress needs its date"),
+    (item(target(progress="5", progress_on="soon")), "invalid date"),
 ])
 def test_invalid_items_are_named(tmp_path, bad, message):
     path = tmp_path / "due.json"
@@ -316,7 +502,7 @@ def test_saving_keeps_a_stable_order(tmp_path):
     a, b = tmp_path / "a.json", tmp_path / "b.json"
     data = due.load(EXAMPLE)
     due.save(a, data)
-    backwards = {"items": [dict(reversed(i.items())) for i in data["items"]], "version": 1}
+    backwards = dict(reversed({**data, "items": [dict(reversed(i.items())) for i in data["items"]]}.items()))
     due.save(b, backwards)
     assert a.read_bytes() == b.read_bytes() == EXAMPLE.read_bytes().replace(b"\r\n", b"\n")
 
@@ -339,4 +525,4 @@ def test_failed_save_leaves_the_old_file(tmp_path, monkeypatch):
 
 def test_example_view(capsys):
     assert cli.main(["due", "--file", str(EXAMPLE), "show", "--today", "2030-02-08"]) == 0
-    assert set(sections(capsys.readouterr().out)) == {"Overdue", "Next 14 days", "Next 60 days", "Waiting on others"}
+    assert set(sections(capsys.readouterr().out)) == {"Overdue", "Next 14 days", "Next 60 days", "Waiting on others", "Targets further out"}

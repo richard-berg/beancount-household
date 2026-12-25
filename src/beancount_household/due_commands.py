@@ -39,6 +39,7 @@ def add_parser(sub):
     a.add_argument("--source", help="a link, or where the terms are")
     a.add_argument("--state", help=f"{', '.join(ENTRY_STATES)}; planned if left out")
     a.add_argument("--waiting-on", help="who, for the waiting state")
+    a.add_argument("--repeats", help=", ".join(due.REPEATS))
 
     a = action("step", "add a step to an item")
     a.add_argument("item")
@@ -50,12 +51,26 @@ def add_parser(sub):
     a.add_argument("step", type=int)
     a.add_argument("--on", help="the day it was done; today if left out")
 
+    a = action("progress", "enter the total so far toward a target")
+    a.add_argument("item")
+    a.add_argument("amount", help="the total, not what was added")
+    a.add_argument("--step", type=int, help="its number, if the item has several targets")
+    a.add_argument("--on", help="the day the total was right; today if left out")
+
+    a = action("skip", "skip this period of a repeating item")
+    a.add_argument("item")
+    a.add_argument("reason", nargs="?", default="no reason given")
+    a.add_argument("--missed", action="store_true", help="skip every period that's already over")
+
+    a = action("limit", "set how much a month you can put toward spending targets")
+    a.add_argument("amount", help="or none")
+
     a = action("change", "change an item, or one of its steps; 'none' clears an optional part")
     a.add_argument("item")
     a.add_argument("step", type=int, nargs="?")
-    for flag in ("--name", "--owner", "--amount", "--source", "--state", "--waiting-on"):
+    for flag in ("--name", "--owner", "--amount", "--source", "--state", "--waiting-on", "--repeats"):
         a.add_argument(flag)
-    for flag in ("--type", "--date", "--text", "--held", "--after"):
+    for flag in ("--type", "--date", "--text", "--held", "--target", "--kind", "--month-end", "--after"):
         a.add_argument(flag, help="needs a step number")
     a.add_argument("--not-done", action="store_true", help="needs a step number")
 
@@ -76,6 +91,9 @@ def _step_arguments(parser, optional=False):
     parser.add_argument("date", nargs=nargs, help=DATE_HELP)
     parser.add_argument("text", nargs=nargs, help="what to do")
     parser.add_argument("--held", help="money tied up, for hold-until")
+    parser.add_argument("--target", help="an amount to reach by the date, for do-by and expires")
+    parser.add_argument("--kind", help=f"what the target counts: {', '.join(due.KINDS)}; spending if left out")
+    parser.add_argument("--month-end", help="yes or no: does a repeating date always fall on the month's last day?")
 
 
 def run(args):
@@ -112,9 +130,11 @@ def add(args):
             "id": "new", "name": args.name.strip(), "owner": args.owner.strip(),
             **_some(amount=args.amount and dollars(args.amount), source=args.source and args.source.strip()),
             **_state(args.state, args.waiting_on),
-            "steps": [_step(1, args.type, args.date, args.text, args.held)],
+            **_some(repeats=args.repeats and repeat(args.repeats)),
+            "steps": [_step(1, args)],
         }
-    elif any(given) or any((args.owner, args.amount, args.source, args.state, args.waiting_on, args.held)):
+    elif any(given) or any((args.owner, args.amount, args.source, args.state, args.waiting_on, args.repeats,
+                            args.held, args.target, args.kind, args.month_end)):
         raise DueError("give a name, type, date and text, or nothing at all to be asked for each part")
     else:
         item = ask_for_item(data)
@@ -130,7 +150,7 @@ def add(args):
 def step(args):
     def edit(item):
         number = max(s["id"] for s in item["steps"]) + 1
-        item["steps"].append(_step(number, args.type, args.date, args.text, args.held, args.after))
+        item["steps"].append(_step(number, args, args.after))
     return _edit(args, edit)
 
 
@@ -139,20 +159,56 @@ def done(args):
         s = due.find_step(item, args.step)
         if "done" in s:
             raise DueError(f"{item['name']}: step {args.step} was already done on {s['done']}")
-        day = due.parse_day(args.on) if args.on else today()
-        if day > today():
-            raise DueError(f"{day} is in the future; a step is done once it has happened")
-        s["done"] = str(day)
+        s["done"] = str(_past_day(args.on))
         if all("done" in s for s in item["steps"]) and item["state"] != "given up":
-            _set_state(item, {"state": "arrived"})
+            if "repeats" in item:
+                due.next_period(item)
+            else:
+                _set_state(item, {"state": "arrived"})
     return _edit(args, edit)
 
 
+def progress(args):
+    def edit(item):
+        targets = [s for s in item["steps"] if "target" in s and "done" not in s]
+        if args.step is not None:
+            s = due.find_step(item, args.step)
+            if s not in targets:
+                raise DueError(f"{item['name']}: step {args.step} has no unfinished target")
+        elif len(targets) == 1:
+            s = targets[0]
+        else:
+            raise DueError(f"{item['name']} has {due.plural(len(targets), 'unfinished target')}" + ("; add --step" if targets else ""))
+        s.update(progress=dollars(args.amount, zero=True), progress_on=str(_past_day(args.on)))
+    return _edit(args, edit)
+
+
+def skip(args):
+    def edit(item):
+        if "repeats" not in item or item["state"] == "given up":
+            raise DueError(f"{item['name']} doesn't repeat; to stop following it, run: due give-up {item['id']} REASON")
+        count = due.periods_missed(item, today()) if args.missed else 1
+        if not count:
+            raise DueError(f"{item['name']}: no period is over yet; leave out --missed to skip this one")
+        for _ in range(count):
+            due.next_period(item, args.reason.strip())
+    return _edit(args, edit)
+
+
+def limit(args):
+    data = due.load(args.file)
+    data.pop("monthly_spending", None)
+    if args.amount != "none":
+        data["monthly_spending"] = dollars(args.amount)
+    due.save(args.file, data)
+    return f"Monthly amount for spending targets: {due.money(data['monthly_spending']) if 'monthly_spending' in data else 'none'}"
+
+
 def change(args):
-    for_item = _some(name=args.name, owner=args.owner, amount=args.amount, source=args.source)
-    for_step = _some(type=args.type, date=args.date, text=args.text, held=args.held, after=args.after)
+    for_item = _some(name=args.name, owner=args.owner, amount=args.amount, source=args.source, repeats=args.repeats)
+    for_step = _some(type=args.type, date=args.date, text=args.text, held=args.held, target=args.target, kind=args.kind, after=args.after)
     changes_item = bool(for_item) or args.state is not None or args.waiting_on is not None
-    changes_step = bool(for_step) or args.not_done
+    changes_step = bool(for_step) or args.not_done or args.month_end is not None
     if args.step is None and changes_step:
         raise DueError("say which step to change, by its number")
     if args.step is not None and changes_item:
@@ -162,18 +218,30 @@ def change(args):
 
     def edit(item):
         if args.step is None:
-            _apply(item, for_item, clearable=("amount", "source"))
+            _apply(item, for_item, clearable=("amount", "source", "repeats"))
             if args.state is not None or args.waiting_on is not None:
                 _set_state(item, _state(args.state, args.waiting_on, (*ENTRY_STATES, "arrived")))
             return
         s = due.find_step(item, args.step)
         date = for_step.pop("date", None)
-        _apply(s, for_step, clearable=("held", "after"))
+        _apply(s, for_step, clearable=("held", "target", "after"))
+        if "target" not in s:
+            if args.kind is not None:
+                raise DueError("--kind needs --target")
+            for key in ("kind", "progress", "progress_on"):
+                s.pop(key, None)
+        elif args.target is not None:
+            s.setdefault("kind", "spending")
         if date is not None:
             s.pop("unconfirmed", None)
+            s.pop("day", None)
             s.update(parse_date(date))
+        if args.month_end is not None:
+            s["day"] = month_end(args.month_end, s["date"])
         if args.not_done:
-            if s.pop("done", None) is None:
+            if "done" not in s and item.get("history"):
+                due.previous_period(item, args.step)
+            elif s.pop("done", None) is None:
                 raise DueError(f"{item['name']}: step {args.step} isn't done")
             if item["state"] == "arrived":
                 _set_state(item, {"state": "in progress"})
@@ -184,7 +252,7 @@ def give_up(args):
     return _edit(args, lambda item: _set_state(item, {"state": "given up", "reason": args.reason.strip()}))
 
 
-ACTIONS = {"show": show, "add": add, "step": step, "done": done, "change": change, "give-up": give_up}
+ACTIONS = {"show": show, "add": add, "step": step, "done": done, "progress": progress, "skip": skip, "limit": limit, "change": change, "give-up": give_up}
 
 
 def _edit(args, edit):
@@ -196,12 +264,20 @@ def _edit(args, edit):
 
 
 def _apply(record, changes, clearable):
-    parsers = {"amount": dollars, "held": dollars, "type": step_type, "after": step_number}
+    parsers = {"amount": dollars, "held": dollars, "target": dollars, "type": step_type, "after": step_number,
+               "repeats": repeat, "kind": kind}
     for key, value in changes.items():
         if value == "none" and key in clearable:
             record.pop(key, None)
         else:
             record[key] = parsers.get(key, str.strip)(value)
+
+
+def _past_day(text):
+    day = due.parse_day(text) if text else today()
+    if day > today():
+        raise DueError(f"{day} is in the future; use the day it happened")
+    return day
 
 
 def _set_state(item, fields):
@@ -217,12 +293,12 @@ def _some(**fields):
 # --- reading what someone typed ---
 
 
-def dollars(text):
+def dollars(text, zero=False):
     """Accept $1,200.50 as well as 1200.50. A comma anywhere else is an error."""
     text = text.strip().removeprefix("$")
     if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d\d)?", text):
         text = text.replace(",", "")
-    due.check_amount({"amount": text}, "amount")
+    due.check_amount({"amount": text}, "amount", zero)
     return text
 
 
@@ -237,6 +313,19 @@ def choice(text, options, what):
 
 def step_type(text):
     return choice(text, due.TYPES, "type")
+
+
+def repeat(text):
+    return choice(text, due.REPEATS, "repeats")
+
+
+def kind(text):
+    return choice(text, due.KINDS, "kind of target")
+
+
+def month_end(text, date):
+    """Turn yes or no into the day of the month a repeating date aims for."""
+    return 31 if choice(text, ("yes", "no"), "month end") == "yes" else due.parse_day(date).day
 
 
 def step_number(text):
@@ -265,9 +354,16 @@ def _state(text, waiting_on=None, options=ENTRY_STATES):
     return fields
 
 
-def _step(number, kind, date, text, held=None, after=None):
-    return {"id": number, "type": step_type(kind), "text": text.strip(), **parse_date(date),
-            **_some(held=held and dollars(held), after=after)}
+def _step(number, args, after=None):
+    step = {"id": number, "type": step_type(args.type), "text": args.text.strip(), **parse_date(args.date),
+            **_some(held=args.held and dollars(args.held), after=after)}
+    if args.target is not None:
+        step |= {"target": dollars(args.target), "kind": kind(args.kind or "spending")}
+    elif args.kind is not None:
+        raise DueError("--kind needs --target")
+    if args.month_end is not None:
+        step["day"] = month_end(args.month_end, step["date"])
+    return step
 
 
 def new_id(data, name):
@@ -307,6 +403,7 @@ def _ask_for_item(data):
     item |= ask(f"State: {', '.join(ENTRY_STATES)}", _state, default="planned")
     if item["state"] == "waiting":
         item["waiting_on"] = ask("Waiting on whom")
+    item |= _some(repeats=ask(f"Repeats: {', '.join(due.REPEATS)} (blank if it doesn't)", repeat, optional=True))
     item["steps"] = []
     print(f"\nSteps: {', '.join(due.TYPES)}. The first letters are enough.")
     while step := _ask_for_step(item):
@@ -320,18 +417,24 @@ def _ask_for_item(data):
 def _ask_for_step(item):
     number = len(item["steps"]) + 1
     first = number == 1
-    kind = ask(f"Step {number} type" + ("" if first else " (blank to finish)"), step_type, optional=not first)
-    if kind is None:
+    type_ = ask(f"Step {number} type" + ("" if first else " (blank to finish)"), step_type, optional=not first)
+    if type_ is None:
         return None
-    step = {"id": number, "type": kind, "text": ask("  What to do, or what happens")}
-    if kind == "hold until":
+    step = {"id": number, "type": type_, "text": ask("  What to do, or what happens")}
+    if type_ == "hold until":
         step |= _some(held=ask("  Amount held (blank if none)", dollars, optional=True))
+    if type_ in due.WITH_TARGET:
+        step |= _some(target=ask("  Amount to reach, such as a spending target (blank if none)", dollars, optional=True))
+    if "target" in step:
+        step["kind"] = ask(f"  It counts {', '.join(due.KINDS)}", kind, default="spending")
 
     def earlier_step(text):
         return due.find_step(item, step_number(text))["id"]
 
     def date(text):
         fields = parse_date(text)
+        if "repeats" in item and due.month_end_unclear(fields["date"], due.REPEATS[item["repeats"]]):
+            fields["day"] = ask("  Always the last day of the month? yes or no", lambda a: month_end(a, fields["date"]))
         due.check_item({**item, "steps": [*item["steps"], {**step, **fields}]})
         return fields
 

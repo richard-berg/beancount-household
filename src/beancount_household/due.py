@@ -1,28 +1,36 @@
 """One dated list of money owed, credits, offers and deadlines, kept in a JSON file beside the ledger.
 
 An item has steps, each with a date. A step can wait for another one, and stays quiet until that one is done.
+A repeating item holds one period at a time. Finishing or skipping it moves that period to `history` and brings up the next.
 The commands in due_commands.py are the way to edit the file. Every read and write goes through `validate`.
 """
 
 import calendar
 import contextlib
+import copy
 import datetime
 import json
 import os
 import re
 import tempfile
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 
 VERSION = 1
-ITEM_KEYS = ("id", "name", "owner", "amount", "source", "state", "waiting_on", "reason", "steps")
-STEP_KEYS = ("id", "type", "text", "date", "unconfirmed", "held", "after", "done")
+FILE_KEYS = ("version", "monthly_spending", "items")
+ITEM_KEYS = ("id", "name", "owner", "amount", "source", "state", "waiting_on", "reason", "repeats", "steps", "history")
+STEP_KEYS = ("id", "type", "text", "date", "day", "unconfirmed", "held", "target", "kind", "progress", "progress_on", "after", "done")
+PERIOD_KEYS = ("steps", "skipped")  # one finished or skipped period
+PAST_KEYS = ("id", "date", "day", "progress", "progress_on", "done")  # what a period changes about a step
 TYPES = ("opens", "do by", "expires", "expect by", "hold until", "check")
 STATES = ("unconfirmed", "planned", "in progress", "waiting", "arrived", "given up")
 DEADLINES = ("do by", "expires", "check")
+WITH_TARGET = ("do by", "expires")
+KINDS = ("spending", "credit", "deductible")  # what a target counts; only spending is compared with the monthly amount
+REPEATS = {"monthly": 1, "quarterly": 3, "twice a year": 6, "yearly": 12, "membership year": 12}  # in months
 MONTH_IS_ENOUGH = ("expect by", "hold until")
 NOT_LATE = {"opens": "open now", "hold until": "free now"}  # nothing is missed when these dates pass
-SECTIONS = ("Overdue", "Next 14 days", "Next 60 days", "Waiting on others", "Later")
+SECTIONS = ("Overdue", "Next 14 days", "Next 60 days", "Waiting on others", "Targets further out", "Later")
 
 DAY = re.compile(r"(19|20|21)\d\d-\d\d-\d\d", re.ASCII)
 MONTH = re.compile(r"((?:19|20|21)\d\d)-(0[1-9]|1[0-2])", re.ASCII)
@@ -57,8 +65,7 @@ def load(path):
 def save(path, data):
     """Check the data, then replace the file in one step, so a failure leaves the old file as it was."""
     validate(data)
-    ordered = {"version": VERSION, "items": [
-        {**_ordered(item, ITEM_KEYS), "steps": [_ordered(s, STEP_KEYS) for s in item["steps"]]} for item in data["items"]]}
+    ordered = {**_ordered(data, FILE_KEYS), "items": [_ordered_item(item) for item in data["items"]]}
     path = Path(path).resolve()
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
@@ -77,6 +84,14 @@ def _ordered(record, keys):
     return {k: record[k] for k in keys if k in record}
 
 
+def _ordered_item(item):
+    out = _ordered(item, ITEM_KEYS)
+    out["steps"] = [_ordered(s, STEP_KEYS) for s in item["steps"]]
+    if "history" in item:
+        out["history"] = [{**_ordered(p, PERIOD_KEYS), "steps": [_ordered(s, PAST_KEYS) for s in p["steps"]]} for p in item["history"]]
+    return out
+
+
 def _no_repeated_keys(pairs):
     record = dict(pairs)
     if len(record) != len(pairs):
@@ -88,8 +103,9 @@ def _no_repeated_keys(pairs):
 
 
 def validate(data):
-    if not isinstance(data, dict) or set(data) != {"version", "items"} or not isinstance(data["items"], list):
+    if not isinstance(data, dict) or not {"version", "items"} <= set(data) <= set(FILE_KEYS) or not isinstance(data["items"], list):
         raise DueError('expected {"version": 1, "items": [...]}')
+    check_amount(data, "monthly_spending")
     if data["version"] != VERSION:
         raise DueError(f"version {data['version']!r} isn't supported, only {VERSION}")
     seen = set()
@@ -117,12 +133,19 @@ def check_item(item):
     for key, needed_by in (("waiting_on", "waiting"), ("reason", "given up")):
         if (key in item) != (state == needed_by):
             raise DueError(f"{needed_by!r} needs {key}" if state == needed_by else f"{key} is only for {needed_by!r}, not {state!r}")
+    if "repeats" in item:
+        if not isinstance(item["repeats"], str) or item["repeats"] not in REPEATS:
+            raise DueError(f"unknown repeat {item['repeats']!r}; use one of: {', '.join(REPEATS)}")
+        if state == "arrived":
+            raise DueError("repeats, so it never arrives for good: mark its steps done, skip this period, or give it up")
     if not isinstance(item["steps"], list) or not item["steps"]:
         raise DueError("needs at least one step")
     ids = set()
     for n, step in enumerate(item["steps"], 1):
         try:
             _check_step(step)
+            if "repeats" in item and "day" not in step and month_end_unclear(step["date"], REPEATS[item["repeats"]]):
+                raise DueError(f"{step['date']} ends its month; say if later ones should end theirs too, with --month-end yes or no")
             if step["id"] in ids:
                 raise DueError("another step has the same id")
         except DueError as e:
@@ -134,6 +157,23 @@ def check_item(item):
             _check_waits(item, step, ids)
         except DueError as e:
             raise DueError(f"step {step['id']}: {e}") from None
+    _check_history(item.get("history", []))
+
+
+def _check_history(history):
+    if not isinstance(history, list):
+        raise DueError("history must be a list of periods")
+    for n, period in enumerate(history, 1):
+        try:
+            _check_keys(period, PERIOD_KEYS, ("steps",))
+            _check_text(period, "skipped")
+            if not isinstance(period["steps"], list) or not period["steps"]:
+                raise DueError("needs its steps")
+            for step in period["steps"]:
+                _check_keys(step, PAST_KEYS, ("id", "date"))
+                _check_step({"type": "hold until", "text": "x", "after": 1, **step}, past=True)
+        except DueError as e:
+            raise DueError(f"history, period {n}: {e}") from None
 
 
 def _check_keys(record, allowed, required):
@@ -151,13 +191,13 @@ def _check_text(record, key):
         raise DueError(f"{key} must be one line of text, not {value!r}")
 
 
-def check_amount(record, key):
+def check_amount(record, key, zero=False):
     value = record.get(key, "1")
-    if not isinstance(value, str) or not AMOUNT.fullmatch(value) or not Decimal(value):
+    if not isinstance(value, str) or not AMOUNT.fullmatch(value) or not (zero or Decimal(value)):
         raise DueError(f'{key} must be dollars as text, such as "400" or "19.95", not {value!r}')
 
 
-def _check_step(step):
+def _check_step(step, past=False):
     _check_keys(step, STEP_KEYS, ("id", "type", "text", "date"))
     if type(step["id"]) is not int or step["id"] < 1:
         raise DueError("id must be a whole number from 1 up")
@@ -180,6 +220,24 @@ def _check_step(step):
         parse_day(date)
     if "done" in step:
         parse_day(step["done"])
+    if "day" in step:
+        day = parse_day(date) if isinstance(date, str) and DAY.fullmatch(date) else None
+        if type(step["day"]) is not int or not day or not _ends_month(day) or not day.day <= step["day"] <= 31:
+            raise DueError("day is only for a date on the last day of its month, and can't be before it")
+    if ("progress" in step) != ("progress_on" in step):
+        raise DueError("progress needs its date, and the date needs progress")
+    if "progress" in step:
+        parse_day(step["progress_on"])
+        check_amount(step, "progress", zero=True)
+    if past:
+        return
+    check_amount(step, "target")
+    if ("target" in step) != ("kind" in step) or ("progress" in step and "target" not in step):
+        raise DueError("a target needs a kind, and a kind or progress needs a target")
+    if "target" in step and step["type"] not in WITH_TARGET:
+        raise DueError(f"only a {' or '.join(map(repr, WITH_TARGET))} step can have a target")
+    if "kind" in step and step["kind"] not in KINDS:
+        raise DueError(f"unknown kind of target {step['kind']!r}; use one of: {', '.join(KINDS)}")
 
 
 def _check_waits(item, step, ids):
@@ -234,6 +292,139 @@ def shift(day, count, unit):
     return day.replace(year=year, month=month, day=min(day.day, calendar.monthrange(year, month)[1]))
 
 
+def _ends_month(day):
+    return (day + datetime.timedelta(days=1)).day == 1
+
+
+def month_end_unclear(date, months):
+    """True for a date such as June 30, where December could mean the 30th or the 31st."""
+    if not DAY.fullmatch(date):
+        return False
+    day = parse_day(date)
+    return _ends_month(day) and day.day < 31 and (months < 12 or day.month == 2)
+
+
+# --- repeats ---
+
+
+def next_period(item, skipped=None):
+    """Move this period to the history, and set the item up for the next one."""
+    period = {"steps": [_ordered(s, PAST_KEYS) for s in item["steps"]]}
+    if skipped is not None:
+        period["skipped"] = skipped
+    item.setdefault("history", []).append(period)
+    for step in item["steps"]:
+        for key in ("done", "progress", "progress_on"):
+            step.pop(key, None)
+        _move(step, REPEATS[item["repeats"]])
+    item.pop("waiting_on", None)
+    item["state"] = "planned"
+
+
+def previous_period(item, number):
+    """Undo next_period, leaving one step not done."""
+    past = {s["id"]: s for s in item["history"][-1]["steps"]}
+    if set(past) != {s["id"] for s in item["steps"]} or any("done" in s or "progress" in s for s in item["steps"]):
+        raise DueError(f"{item['name']}: can't go back a period, because this one has already changed")
+    for step in item["steps"]:
+        step.pop("day", None)
+        step.update(past[step["id"]])
+    find_step(item, number).pop("done", None)
+    item["history"].pop()
+    if not item["history"]:
+        del item["history"]
+
+
+def _move(step, months):
+    """Move a fixed date by some months. The day of the month survives shorter months: 31, 28, 31."""
+    if RELATIVE.fullmatch(step["date"]):
+        return
+    if MONTH.fullmatch(step["date"]):
+        step["date"] = str(shift(parse_day(step["date"] + "-01"), months, "m"))[:7]
+        return
+    day = parse_day(step["date"])
+    wanted = step.pop("day", day.day)
+    first = shift(day.replace(day=1), months, "m")
+    step["date"] = str(first.replace(day=min(wanted, calendar.monthrange(first.year, first.month)[1])))
+    if month_end_unclear(step["date"], months):
+        step["day"] = wanted
+
+
+def periods_missed(item, today):
+    """How many periods in a row are over, starting with this one."""
+    if "repeats" not in item:
+        return 0
+    item, count = copy.deepcopy(item), 0
+    while max(filter(None, (resolve(item, s) for s in item["steps"] if "done" not in s)), default=today) < today:
+        next_period(item)
+        count += 1
+    return count
+
+
+def _not_started(item, step, today):
+    """True when the last period was finished early and its date hasn't passed yet, so the next one can wait."""
+    if "repeats" not in item or not item.get("history") or RELATIVE.fullmatch(step["date"]):
+        return False
+    return any(s["id"] == step["id"] and today <= (resolve(item, s) or today) for s in item["history"][-1]["steps"])
+
+
+# --- targets ---
+
+
+def left(step):
+    return max(Decimal(step["target"]) - Decimal(step.get("progress", "0")), Decimal(0))
+
+
+def open_targets(data, today):
+    """Unfinished targets that can be worked on now, as (item, step, days left)."""
+    for item in data["items"]:
+        for step in open_steps(item):
+            if "target" in step and not is_blocked(item, step) and left(step):
+                day = resolve(item, step)
+                if day >= today and not _not_started(item, step, today):
+                    yield item, step, (day - today).days
+
+
+def describe_target(step, day, today):
+    done = f"{money(step['progress'])} of {money(step['target'])} as of {step['progress_on']}" if "progress" in step else (
+        f"{money(step['target'])} target, no progress entered")
+    remaining, days = left(step), (day - today).days
+    if not remaining:
+        return f"{done}; reached, so mark it done"
+    pace = f", {money(_whole(remaining * 7 / days))} a week" if days > 7 else ""
+    return f"{done}; {money(remaining)} left{pace}"
+
+
+def spending_warning(data, today):
+    """Compare what open spending targets need in the next 30 days, spread evenly, with the monthly amount."""
+    if "monthly_spending" not in data:
+        return None
+    needs = [(item["name"], left(step) * min(Decimal(30) / max(days, 1), 1))
+             for item, step, days in open_targets(data, today) if step["kind"] == "spending"]
+    total = sum((amount for _, amount in needs), Decimal(0))
+    if total <= Decimal(data["monthly_spending"]):
+        return None
+    names = ", ".join(dict.fromkeys(name for name, _ in needs))
+    limit = money(data["monthly_spending"])
+    return f"Warning: spending targets need {money(_whole(total))} in the next 30 days, over your {limit}: {names}"
+
+
+def tied_up(data, today):
+    """Money in holds that have started, and when each is free."""
+    holds = sorted((resolve(item, s), item["name"], s) for item in data["items"] for s in open_steps(item)
+                   if "held" in s and not is_blocked(item, s))
+    if not holds:
+        return None
+    total = sum((Decimal(s["held"]) for *_, s in holds), Decimal(0))
+    free = ", ".join(f"{money(s['held'])} {'now' if day <= today else day}{'?' * ('unconfirmed' in s)} ({name})"
+                     for day, name, s in holds)
+    return f"Tied up in holds: {money(total)}. Free: {free}"
+
+
+def _whole(amount):
+    return amount.quantize(Decimal(1), ROUND_CEILING)
+
+
 # --- finding things ---
 
 
@@ -284,8 +475,8 @@ def next_deadline(item, step):
 # --- the view ---
 
 
-def money(text):
-    return f"${Decimal(text):,}"
+def money(amount):
+    return f"${Decimal(amount):,}"
 
 
 def plural(n, word):
@@ -306,7 +497,8 @@ def describe_state(item):
 
 def _details(item):
     amount = money(item["amount"]) if "amount" in item else "no amount"
-    return [describe_state(item), amount, item["owner"], item.get("source", "no source")]
+    repeats = [f"repeats {item['repeats']}".replace("membership", "by membership")] if "repeats" in item else []
+    return [describe_state(item), amount, item["owner"], item.get("source", "no source"), *repeats]
 
 
 def _place(item, step, today):
@@ -316,14 +508,18 @@ def _place(item, step, today):
     first = min(day, limit) if limit else day
     if (day < today and step["type"] not in NOT_LATE) or (limit and limit < today):
         section = "Overdue"
+    elif _not_started(item, step, today):
+        section = "Later"
     elif step["type"] == "expect by":
         section = "Waiting on others"
     elif (first - today).days <= 14:
         section = "Next 14 days"
     elif item["state"] == "waiting":
         section = "Waiting on others"
+    elif (first - today).days <= 60:
+        section = "Next 60 days"
     else:
-        section = "Next 60 days" if (first - today).days <= 60 else "Later"
+        section = "Targets further out" if "target" in step else "Later"
     return section, day, behind
 
 
@@ -354,6 +550,10 @@ def view(data, today, everything=False):
             date = f"{day}{'?' if 'unconfirmed' in step else ' '} {_when(step, day, today):>12}"
             what = f"{item['name']}: {step['type']}, {step['text']}  [{item['id']} {step['id']}]"
             lines = [f"  {date}  {what}", f"{'':28}{', '.join(details)}"]
+            if "target" in step:
+                lines.append(f"{'':28}{describe_target(step, day, today)}")
+            if (missed := periods_missed(item, today)) > 1:
+                lines.append(f"{'':28}{missed} periods missed; to skip them all: due skip {item['id']} --missed")
             if behind:
                 lines.append(f"{'':28}then: {behind['text']}, {behind['type']} {describe_date(behind)}")
             rows[section].append((day, item["name"], step["id"], lines))
@@ -364,7 +564,10 @@ def view(data, today, everything=False):
     if not out:
         out = ["Nothing overdue, due in the next 60 days, or waiting on others.", ""]
     if rows["Later"] and not everything:
-        out += [f"{plural(len(rows['Later']), 'step')} later than that; see them with --all", ""]
+        out += [f"{plural(len(rows['Later']), 'more step')} later; see with --all", ""]
+    for note in (tied_up(data, today), spending_warning(data, today)):
+        if note:
+            out += [note, ""]
     for item in finished:
         out += [f"{item['name']}: every step is done. Add a step, or run: due change {item['id']} --state arrived", ""]
     return "\n".join(out).rstrip()
@@ -375,6 +578,10 @@ def show_item(item):
     out = [f"{item['name']}  [{item['id']}]", f"  {', '.join(_details(item))}"]
     for s in item["steps"]:
         notes = [f"holding {money(s['held'])}"] if "held" in s else []
+        if "target" in s:
+            notes.append(f"{s['kind']} target {money(s['target'])}")
+        if "progress" in s:
+            notes.append(f"{money(s['progress'])} as of {s['progress_on']}")
         if "done" in s:
             notes.append(f"done {s['done']}")
         elif "after" in s and not RELATIVE.fullmatch(s["date"]):
@@ -382,4 +589,8 @@ def show_item(item):
         elif RELATIVE.fullmatch(s["date"]) and (day := resolve(item, s)):
             notes.append(str(day))
         out.append(f"  {s['id']}. {s['type']} {describe_date(s)}: {s['text']}" + (f" ({', '.join(notes)})" if notes else ""))
+    if item.get("history"):
+        last = item["history"][-1]
+        ended = f"skipped: {last['skipped']}" if "skipped" in last else f"done {max(s['done'] for s in last['steps'])}"
+        out.append(f"  Last period: {ended}. {plural(len(item['history']), 'period')} so far.")
     return "\n".join(out)
