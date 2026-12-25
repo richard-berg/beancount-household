@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "monthly_spending": "2500",
   "items": [
     {
       "id": "acme-bank-bonus",
@@ -70,6 +71,7 @@
       "amount": "50",
       "source": "card benefits page",
       "state": "planned",
+      "repeats": "quarterly",
       "steps": [
         {
           "id": 1,
@@ -94,6 +96,26 @@
           "text": "Kim pays her half",
           "date": "2030-04-15",
           "unconfirmed": true
+        }
+      ]
+    },
+    {
+      "id": "example-card-5-bonus",
+      "name": "Example Card #5 bonus",
+      "owner": "Pat",
+      "amount": "600",
+      "source": "acme.example/card",
+      "state": "in progress",
+      "steps": [
+        {
+          "id": 1,
+          "type": "do by",
+          "text": "spend on the card",
+          "date": "2030-04-30",
+          "target": "3000",
+          "kind": "spending",
+          "progress": "1200",
+          "progress_on": "2030-02-05"
         }
       ]
     }

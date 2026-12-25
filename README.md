@@ -42,6 +42,9 @@ you haven't mapped, is rejected with a message. The entry is printed, not saved.
 | `due done ITEM STEP` | Marks a step done today, or `--on` another day |
 | `due change ITEM [STEP]` | Changes an item, or one step, such as `due change acme 4 --date 2030-09-15` |
 | `due step ITEM TYPE DATE TEXT` | Adds a step |
+| `due progress ITEM AMOUNT` | Enters the total so far toward a target |
+| `due skip ITEM [REASON]` | Skips this period of a repeating item, or every period already over with `--missed` |
+| `due limit AMOUNT` | Sets how much a month you can put toward spending targets |
 | `due give-up ITEM REASON` | Stops following an item |
 
 ITEM is any part of its name that fits only one item. Add `--file` if the list isn't `due.json` in the current folder.
@@ -51,6 +54,14 @@ ITEM is any part of its name that fits only one item. Add `--file` if the list i
 - A date is a day, or a time after the step it waits for, such as `45d`, `6w` or `3m`. `expect by` and `hold until` also take
   a month, meaning its last day. End a date with `?` while it's unconfirmed.
 - When the last step is done, the item counts as arrived. Once it has arrived, only its holds still show.
+
+Items can repeat `monthly`, `quarterly`, `twice a year`, `yearly` or by `membership year`. Only one period shows at a time.
+Marking its last step done, or skipping it, brings up the next one. If you finish early, the next stays quiet until the old
+date passes. A period you miss stays overdue until you mark it done or skip it.
+
+A `do by` or `expires` step can have a target that counts `spending`, a `credit` or a `deductible`. The list shows what's
+left, what that means each week, and the date of the progress you entered. It warns when open spending targets need more in
+the next 30 days than your limit, and adds up the money tied up in holds.
 
 Scripts can skip the questions. This is the start of the offer in `examples/due.json`:
 
