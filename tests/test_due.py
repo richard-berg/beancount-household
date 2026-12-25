@@ -309,6 +309,26 @@ def test_finishing_a_period_brings_up_the_next_when_it_starts(run, on):
     assert sections(out) == {"Next 60 days": ["credit 1"]} and "repeats quarterly" in out
 
 
+def test_changing_a_repeating_step_from_relative_to_fixed_shows_the_new_date(run, on):
+    on("2030-01-10")
+    run("add", "Acme", "check", "2030-01-10", "check the bill", "--owner", "Sam", "--repeats", "monthly")
+    run("step", "acme", "do-by", "5d", "pay it", "--after", "1")
+    run("done", "acme", "1")
+    on("2030-01-15")
+    run("done", "acme", "2")
+    assert run("change", "acme", "2", "--date", "2030-02-15", "--after", "none")[0] == 0
+
+    on("2030-02-08")
+    code, out, err = run()
+    assert code == 0 and not err
+    assert sections(out) == {"Next 14 days": ["acme 1", "acme 2"]}
+    assert "2030-02-15" in out
+    assert due.load("due.json")["items"][0]["history"] == [{"steps": [
+        {"id": 1, "date": "2030-01-10", "done": "2030-01-10"},
+        {"id": 2, "date": "+5d", "done": "2030-01-15"},
+    ]}]
+
+
 def test_done_by_mistake_goes_back_a_period(run):
     run("add", "Bill", "do-by", "2030-02-15", "pay it", "--owner", "Sam", "--repeats", "monthly", "--target", "90", "--kind", "credit")
     run("progress", "bill", "40")
