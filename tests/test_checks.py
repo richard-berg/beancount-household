@@ -2,6 +2,7 @@
 
 import subprocess
 
+import pytest
 from beancount import loader
 
 from beancount_household import checks
@@ -52,3 +53,19 @@ def test_limits(tmp_path):
     limits.write_text("accounts_without_owner = 2")
     problems, notes, _, _ = checks.run(ledger, limits)
     assert problems == [] and "1, down from 2" in notes[0]
+
+    limits.write_text("accounts_without_owner = 1\nuncategorized = 0")
+    assert checks.run(ledger, limits)[:2] == ([], [])
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "true", "false", "-1", "1.0", "1.5", '"1"'])
+def test_invalid_limit_keeps_other_checks(tmp_path, value):
+    ledger, limits = tmp_path / "main.beancount", tmp_path / "checks.toml"
+    ledger.write_text("2030-01-01 open Assets:Bank\n")
+    limits.write_text(f"uncategorized = {value}\nimport_discrepancies = 2")
+    problems, notes, _, _ = checks.run(ledger, limits)
+    assert problems == [
+        "accounts_without_owner: 1, up from 0",
+        f"{limits}: uncategorized must be a nonnegative integer",
+    ]
+    assert notes == [f"import_discrepancies: 0, down from 2; lower the limit in {limits}"]

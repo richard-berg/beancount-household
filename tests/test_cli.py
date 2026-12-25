@@ -47,3 +47,14 @@ ignored_benefits = ["Employer Dental"]
     assert cli.main(["paystub", "--config", str(config), str(bad), str(good)]) == 1
     got = capsys.readouterr()
     assert '2030-01-15 * "Acme"' in got.out and "incomplete Workday export" in got.err
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "true", "-1", "1.5", '"1"'])
+def test_check_rejects_invalid_limit(tmp_path, capsys, value):
+    ledger, limits = tmp_path / "main.beancount", tmp_path / "checks.toml"
+    ledger.write_text("2030-01-01 open Assets:Bank\n")
+    limits.write_text(f"accounts_without_owner = {value}")
+    assert cli.main(["check", str(ledger), "--limits", str(limits)]) == 1
+    got = capsys.readouterr()
+    assert got.err == f"PROBLEM {limits}: accounts_without_owner must be a nonnegative integer\n"
+    assert "note:" not in got.out

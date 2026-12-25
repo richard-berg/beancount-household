@@ -75,7 +75,9 @@ def run(ledger, limits_file=None):
     notes = []
     for name in sorted(set(counts) | set(limits)):
         have, limit = counts[name], limits.get(name, 0)
-        if have > limit:
+        if type(limit) is not int or limit < 0:
+            problems.append(f"{limits_file}: {name} must be a nonnegative integer")
+        elif have > limit:
             problems.append(f"{name}: {have}, up from {limit}")
         elif have < limit:
             notes.append(f"{name}: {have}, down from {limit}; lower the limit in {limits_file}")
