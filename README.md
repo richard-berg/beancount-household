@@ -45,6 +45,7 @@ you haven't mapped, is rejected with a message. The entry is printed, not saved.
 | `due progress ITEM AMOUNT` | Enters the total so far toward a target |
 | `due skip ITEM [REASON]` | Skips this period of a repeating item, or every period already over with `--missed` |
 | `due limit AMOUNT` | Sets how much a month you can put toward spending targets |
+| `due calendar [FILE.ics]` | Writes a calendar file to import |
 | `due give-up ITEM REASON` | Stops following an item |
 
 ITEM is any part of its name that fits only one item. Add `--file` if the list isn't `due.json` in the current folder.
@@ -62,6 +63,14 @@ date passes. A period you miss stays overdue until you mark it done or skip it.
 A `do by` or `expires` step can have a target that counts `spending`, a `credit` or a `deductible`. The list shows what's
 left, what that means each week, and the date of the progress you entered. It warns when open spending targets need more in
 the next 30 days than your limit, and adds up the money tied up in holds.
+
+`due calendar` writes `due.ics` beside the list, with an all-day event for each step that isn't waiting for another. Import
+it into your calendar app, and import a new one after changes. Events keep their IDs, so apps that match on them update the
+event instead of adding another. A finished step stays, renamed "Done: ...", because an import can't remove events. Try it
+in a separate calendar first, since apps differ.
+
+Amounts are left out, even one typed in a name or step, if it's written like money or matches an amount in the item. The
+command lists any titles that still have a number. The source is copied as you typed it.
 
 Scripts can skip the questions. This is the start of the offer in `examples/due.json`:
 

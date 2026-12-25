@@ -63,14 +63,19 @@ def load(path):
 
 
 def save(path, data):
-    """Check the data, then replace the file in one step, so a failure leaves the old file as it was."""
+    """Check the data, then write it."""
     validate(data)
     ordered = {**_ordered(data, FILE_KEYS), "items": [_ordered_item(item) for item in data["items"]]}
+    write_text(path, json.dumps(ordered, indent=2, ensure_ascii=False) + "\n")
+
+
+def write_text(path, text):
+    """Replace the file in one step, so a failure leaves the old file as it was."""
     path = Path(path).resolve()
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
-        with open(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(ordered, indent=2, ensure_ascii=False) + "\n")
+        with open(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp, path)
