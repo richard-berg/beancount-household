@@ -6,6 +6,7 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 |---|---|
 | `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub |
 | `check main.beancount` | Finds duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
+| `due` | Shows what needs doing next, from one dated list of money owed, credits, offers and deadlines |
 | `scan` | Finds secrets and source documents in the files git would commit |
 | `convert-acemoney EXPORT.xml FOLDER` | Turns an AceMoney XML export into a ledger, then compares balances, share counts and category totals |
 | `verify-acemoney EXPORT.xml main.beancount` | Repeats that comparison without writing |
@@ -27,6 +28,37 @@ you haven't mapped, is rejected with a message. The entry is printed, not saved.
 
     uncategorized = 120
     accounts_without_owner = 4
+
+## What's due
+
+`due` keeps one list of things with dates: refunds, card credits, signup offers, premiums, tax deadlines. It's a JSON file,
+`due.json`, kept beside your ledger. It needs no imports. You don't edit the file by hand; these commands do:
+
+| Command | What it does |
+|---|---|
+| `due` | Shows what's overdue, due in 14 days, due in 60 days, and waiting on others |
+| `due add` | Asks for a new item, one part at a time |
+| `due show ITEM` | Shows everything about one item, with step numbers |
+| `due done ITEM STEP` | Marks a step done today, or `--on` another day |
+| `due change ITEM [STEP]` | Changes an item, or one step, such as `due change acme 4 --date 2030-09-15` |
+| `due step ITEM TYPE DATE TEXT` | Adds a step |
+| `due give-up ITEM REASON` | Stops following an item |
+
+ITEM is any part of its name that fits only one item. Add `--file` if the list isn't `due.json` in the current folder.
+
+- Steps are `opens`, `do by`, `expires`, `expect by`, `hold until` or `check`. A step can wait for another. It stays quiet
+  until that one is done, but the step in its way shows the deadline behind it.
+- A date is a day, or a time after the step it waits for, such as `45d`, `6w` or `3m`. `expect by` and `hold until` also take
+  a month, meaning its last day. End a date with `?` while it's unconfirmed.
+- When the last step is done, the item counts as arrived. Once it has arrived, only its holds still show.
+
+Scripts can skip the questions. This is the start of the offer in `examples/due.json`:
+
+    due add "Acme Bank bonus" check 2030-02-15 "ask if past customers qualify" --owner Sam --amount 400 --state unconfirmed
+    due step acme do-by 2030-03-15 "open the account" --after 1
+    due step acme do-by 45d "move in 5000" --after 2
+
+To look around: `uv run beancount-household due --file examples/due.json show --today 2030-02-08`
 
 ## Moving from AceMoney
 

@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "acme-bank-bonus",
+      "name": "Acme Bank bonus",
+      "owner": "Sam",
+      "amount": "400",
+      "source": "acme.example/bonus",
+      "state": "unconfirmed",
+      "steps": [
+        {
+          "id": 1,
+          "type": "check",
+          "text": "ask if past customers qualify",
+          "date": "2030-02-15"
+        },
+        {
+          "id": 2,
+          "type": "do by",
+          "text": "open the account",
+          "date": "2030-03-15",
+          "after": 1
+        },
+        {
+          "id": 3,
+          "type": "do by",
+          "text": "move in 5000",
+          "date": "+45d",
+          "after": 2
+        },
+        {
+          "id": 4,
+          "type": "expect by",
+          "text": "bonus paid",
+          "date": "2030-08-31",
+          "after": 3
+        },
+        {
+          "id": 5,
+          "type": "hold until",
+          "text": "keep the money in the new account",
+          "date": "2031-03",
+          "held": "5000",
+          "after": 3
+        }
+      ]
+    },
+    {
+      "id": "acme-air-refund",
+      "name": "Acme Air refund",
+      "owner": "Pat",
+      "amount": "212.40",
+      "source": "claim 1111",
+      "state": "waiting",
+      "waiting_on": "Acme Air",
+      "steps": [
+        {
+          "id": 1,
+          "type": "expect by",
+          "text": "refund for the cancelled flight",
+          "date": "2030-01-31"
+        }
+      ]
+    },
+    {
+      "id": "example-card-4-dining-credit",
+      "name": "Example Card #4 dining credit",
+      "owner": "Sam",
+      "amount": "50",
+      "source": "card benefits page",
+      "state": "planned",
+      "steps": [
+        {
+          "id": 1,
+          "type": "expires",
+          "text": "use the dining credit",
+          "date": "2030-03-31"
+        }
+      ]
+    },
+    {
+      "id": "shared-cabin-deposit",
+      "name": "Shared cabin deposit",
+      "owner": "Sam",
+      "amount": "150",
+      "source": "email from Kim",
+      "state": "waiting",
+      "waiting_on": "Kim",
+      "steps": [
+        {
+          "id": 1,
+          "type": "expect by",
+          "text": "Kim pays her half",
+          "date": "2030-04-15",
+          "unconfirmed": true
+        }
+      ]
+    }
+  ]
+}
