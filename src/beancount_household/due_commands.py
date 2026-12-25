@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import due
+from . import due, due_calendar
 from .due import DueError
 
 ENTRY_STATES = ("unconfirmed", "planned", "in progress", "waiting")
@@ -64,6 +64,9 @@ def add_parser(sub):
 
     a = action("limit", "set how much a month you can put toward spending targets")
     a.add_argument("amount", help="or none")
+
+    a = action("calendar", "write a calendar file to import; importing a newer one updates the same events")
+    a.add_argument("out", nargs="?", help="a file name ending in .ics; if left out, the list's name with that ending")
 
     a = action("change", "change an item, or one of its steps; 'none' clears an optional part")
     a.add_argument("item")
@@ -252,7 +255,22 @@ def give_up(args):
     return _edit(args, lambda item: _set_state(item, {"state": "given up", "reason": args.reason.strip()}))
 
 
-ACTIONS = {"show": show, "add": add, "step": step, "done": done, "progress": progress, "skip": skip, "limit": limit, "change": change, "give-up": give_up}
+def calendar(args):
+    out = Path(args.out) if args.out else Path(args.file).with_suffix(".ics")
+    if out.suffix.lower() != ".ics":
+        raise DueError(f"{out} must end in .ics")
+    text, count, numbered = due_calendar.export(due.load(args.file), datetime.datetime.now(datetime.UTC))
+    due.write_text(out, text)
+    lines = [f"Wrote {due.plural(count, 'event')} to {out.resolve()}"]
+    if numbered:
+        lines += ["Amounts were left out. These titles still have a number, in case one is an amount:", *(f"  {t}" for t in numbered)]
+    return "\n".join(lines)
+
+
+ACTIONS = {
+    "show": show, "add": add, "step": step, "done": done, "progress": progress, "skip": skip, "limit": limit,
+    "calendar": calendar, "change": change, "give-up": give_up,
+}
 
 
 def _edit(args, edit):
