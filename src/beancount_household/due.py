@@ -372,7 +372,12 @@ def _not_started(item, step, today):
     """True when the last period was finished early and its date hasn't passed yet, so the next one can wait."""
     if "repeats" not in item or not item.get("history") or RELATIVE.fullmatch(step["date"]):
         return False
-    return any(s["id"] == step["id"] and today <= (resolve(item, s) or today) for s in item["history"][-1]["steps"])
+    # History omits "after", so only a fixed date can tell us when the previous period ended.
+    return any(
+        today <= resolve(item, past)
+        for past in item["history"][-1]["steps"]
+        if past["id"] == step["id"] and not RELATIVE.fullmatch(past["date"])
+    )
 
 
 # --- targets ---
@@ -419,7 +424,7 @@ def spending_warning(data, today):
 def tied_up(data, today):
     """Money in holds that have started, and when each is free."""
     holds = [(resolve(item, s), item["name"], s) for item in data["items"] for s in open_steps(item)
-             if "held" in s and not is_blocked(item, s)]
+             if "held" in s and not is_blocked(item, s) and not _not_started(item, s, today)]
     holds.sort(key=lambda hold: (hold[0], hold[1], hold[2]["id"]))
     if not holds:
         return None

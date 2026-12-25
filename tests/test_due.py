@@ -452,6 +452,38 @@ def test_money_tied_up_and_when_it_is_free():
     ]
 
 
+def test_repeating_hold_counts_only_after_the_previous_date(run):
+    run("add", "Acme", "hold-until", "2030-02-15", "keep funds", "--owner", "Sam", "--held", "100", "--repeats", "monthly")
+    run("add", "Deposit", "hold-until", "2030-02-28", "keep funds", "--owner", "Sam", "--held", "25")
+    assert run("done", "acme", "1", "--on", "2030-02-08")[0] == 0
+    data = due.load("due.json")
+
+    for day in range(8, 16):
+        assert due.tied_up(data, datetime.date(2030, 2, day)) == "Tied up in holds: $25. Free: $25 2030-02-28 (Deposit)"
+    assert due.tied_up(data, datetime.date(2030, 2, 16)) == (
+        "Tied up in holds: $125. Free: $25 2030-02-28 (Deposit), $100 2030-03-15 (Acme)"
+    )
+
+
+@pytest.mark.parametrize("today, section", [("2030-02-03", "Next 14 days"), ("2030-02-08", "Overdue")])
+def test_repeating_hold_changed_from_relative_to_fixed_date(run, today, section):
+    run("add", "Acme", "opens", "2030-01-01", "open account", "--owner", "Sam", "--repeats", "monthly")
+    run("step", "acme", "hold-until", "1d", "keep funds", "--after", "1", "--held", "100")
+    run("step", "acme", "do-by", "2030-01-05", "move funds", "--after", "2")
+    for number, date in [("1", "2030-01-01"), ("2", "2030-01-02"), ("3", "2030-01-05")]:
+        assert run("done", "acme", number, "--on", date)[0] == 0
+    assert run("change", "acme", "2", "--date", "2030-02-02")[0] == 0
+    assert run("done", "acme", "1", "--on", "2030-02-01")[0] == 0
+
+    code, out, err = run("show", "--today", today)
+    assert code == 0 and not err
+    assert sections(out) == {section: ["acme 2"]}
+    assert "free now" in out
+    assert [line for line in out.splitlines() if line.startswith("Tied up in holds:")] == [
+        "Tied up in holds: $100. Free: $100 now (Acme)"
+    ]
+
+
 # --- the file ---
 
 
