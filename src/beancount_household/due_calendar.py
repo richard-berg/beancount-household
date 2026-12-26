@@ -14,7 +14,8 @@ EPOCH = datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)
 NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?"
 START, END = r"(?<![\w#.,/-])", r"(?![\w/-]|[.,]\d)"  # so "#4", "2030-03-15" and "1.2.3" aren't amounts
 DATE = (  # after "USD", any other number is an amount
-    r"\d{4}[-/.]\d{1,2}(?!\d)|"
+    r"\d{4}[-/]\d{1,2}(?!\d)|"
+    r"\d{4}\.\d{1,2}(?![\d/])|"  # 2030.03.15 is a date, but USD 1200.50/month is a rate
     r"\d{1,2}([-/.])\d{1,2}\1\d{2,4}(?!\d)|"
     r"\d{1,2}[-/. ](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[-/. ]\d{2,4}(?!\d)"
 )
