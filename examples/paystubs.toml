@@ -1,4 +1,6 @@
 # Copy this next to your ledger and fill in your own accounts.
+waiting = "Income:Uncategorized:Paycheck"  # deposits here are replaced by the stub that explains them
+
 [banks]  # last four digits of the account number -> ledger account
 "1111" = "Assets:Bank:Checking"
 
@@ -13,3 +15,12 @@ ignored_benefits = ["Employer Dental"]
 [employer.lines]        # stub line -> ledger account
 "Federal Withholding" = "Expenses:Taxes:Federal"
 "401k" = "Assets:Investments:401k"
+
+[employer.earnings]     # earnings that aren't pay -> ledger account
+"Prior Payroll Funds" = "Assets:Other:Owed-By-Acme"   # a returned deposit, sent again
+
+# Only with --ledger: deposits on a stub that your bank's records don't show.
+# [[deposit]]
+# check_date = 2030-01-15
+# bank = "1111"
+# account = "Assets:Other:Owed-By-Acme"   # it was returned. Leave this out if it arrived.

@@ -64,13 +64,17 @@ def test_unusual_characters_survive(tmp_path):
     ('Number="123"', 'Number="123" Comment="Security answer: Rex"', "AccountID 1: Comment looks like it holds a login"),
     ('Number="123"', 'Number="123" Comment="PIN = 97531"', "AccountID 1: Comment looks like it holds a login"),
     ('Name="Shop"', 'Name="Shop pwd=hunter2"', "PayeeID 1: Name looks"),
+    ('AccountID ID="1"/><AccountGroupID', 'AccountID ID="PIN: AcmeMarker"/><AccountGroupID', "AccountCollection: ID looks"),
+    ('TransactionID ID="2"', 'TransactionID ID="2 Login: AcmeMarker"', "TransactionCollection 2030-01-03: ID looks"),
+    ('Date="2030-01-03"', 'Date="2030-01-03 pwd=AcmeMarker"', "TransactionCollection TransactionID 2: Date looks"),
 ])
 def test_refuses_logins_in_kept_text_without_showing_them(tmp_path, capsys, old, new, where):
     raw, copy = export(tmp_path, EXTRA.replace(old, new)), tmp_path / "copy.xml.gz"
     assert cli.main(["sanitize-acemoney", str(raw), str(copy)]) == 1
     out = "".join(capsys.readouterr())
-    assert where in out and not copy.exists()
-    assert all(s not in out for s in (SECRET, "Rex", "97531"))
+    assert not copy.exists()
+    assert all(s not in out for s in (SECRET, "Rex", "97531", "AcmeMarker"))
+    assert where in out
 
 
 def test_ordinary_text_is_not_mistaken_for_a_login(tmp_path):

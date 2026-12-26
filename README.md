@@ -4,8 +4,10 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 
 | Command | What it does |
 |---|---|
-| `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub |
+| `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub, or puts it in the ledger |
 | `check main.beancount` | Finds invalid labels, duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
+| `incomplete main.beancount` | Lists entries that still need a category, details or a clear payee |
+| `bank STEP import.toml` | Brings downloaded bank files into a ledger, joins transfers, and proves balances |
 | `due` | Shows what needs doing next, from one dated list of money owed, credits, offers and deadlines |
 | `scan` | Finds secrets and source documents in the files git would commit |
 | `convert-acemoney EXPORT.xml FOLDER` | Turns an AceMoney XML export into a ledger, then compares balances, share counts and category totals |
@@ -22,6 +24,20 @@ There is also a plugin that gives every posting an `owner`, for mine / hers / jo
 
 Copy `examples/paystubs.toml` next to your ledger and fill in your accounts. A stub that doesn't add up, or has a line
 you haven't mapped, is rejected with a message. The entry is printed, not saved.
+
+To put stubs in your ledger, set `waiting` in `paystubs.toml` and add `--ledger`. It shows what would change; add
+`--write` to do it.
+
+    paystub --config paystubs.toml --ledger main.beancount stubs.pdf
+
+- The deposits a stub explains, up to 6 days either side, become one entry with its pay, taxes and deductions. Each keeps
+  its own bank ID, date and text.
+- If you've already split a stub by hand, it's compared with the stub, gets a `paystub` label, and gains any employer
+  contributions it lacks.
+- Entering a stub twice changes nothing.
+- Each line of the stub is kept in a `line` label. Define that label in `household.toml`, as the example does.
+- A deposit your bank never showed goes under `[[deposit]]`. See [`examples/paystubs.toml`](examples/paystubs.toml).
+- If anything doesn't fit, nothing is changed.
 
 For Gusto, supply each earnings statement as a separate single-page PDF. You can pass several files to one `paystub` command.
 
@@ -45,15 +61,50 @@ values always fail, even with `--limits`. For example, if you write `anual_fee: 
 | `note`, `tax_line` | account | text |
 | `memo` | posting | text |
 | `owner` | account, transaction, posting | text |
-| `ace_id`, `paystub`, `bank_id` | transaction | text |
+| `paystub`, `accepted`, `estimated` | transaction | text |
+| `ace_id`, `bank_id` | transaction, posting | text |
+| `bank_text` | posting | text |
+| `bank_date` | posting | date |
 | `renews` | account | date |
-| `annual_fee` | account | amount |
+| `annual_fee`, `loan_payment` | account | amount |
+| `loan_rate` | account | number |
+| `loan_waiting`, `loan_interest`, `loan_escrow` | account | account |
 | `business` | transaction, posting | business |
 | `purpose`, `receipt`, `client`, `from` | transaction, posting | text |
 | `added` | transaction, posting | date |
 
 An account's labels go on its `open` entry. A transaction and each of its postings can have their own value
 for the same label. The check leaves labels on other kinds of entry, such as `balance` and `note`, alone.
+
+### Reconciled and complete
+
+These are separate questions, and an entry can be one without the other.
+
+**Reconciled (`*`)** means the numbers balance and cross-check. Each account it uses adds up to a balance the bank reported
+on that day or later, and a transfer is matched to both banks' records. To have `check` test this, list the accounts that
+get statements in `household.toml`:
+
+    statements = ["Assets:Bank", "Assets:Investments", "Liabilities"]
+
+It then fails on any `*` entry whose proof is missing, as `reconciled_without_proof`. Entries reconciled in AceMoney aren't
+tested again.
+
+If you had to work out an amount or date because no record exists, add `estimated: "how"` to the entry. It stays `!` even
+when the account adds up.
+
+**Complete** means nothing is left to say about it. This is worked out each time, never stored. `incomplete` lists entries
+that are:
+
+| Kind | Meaning |
+|---|---|
+| uncategorized | In an `Uncategorized` account |
+| waiting | In an account under it that says what's missing, such as `Income:Uncategorized:Paycheck` |
+| guessed | The category's own line starts with `!` |
+| missing parts | Lacks something its type needs, from `[parts]` in `household.toml`. A paycheck might need gross pay, taxes and a pay stub |
+| unclear payee | The payee is blank or raw bank text, such as `SQ *SHOP 0042` |
+
+If you'll never finish an entry, add `accepted: "reason"`, and it leaves the list. To make `check` fail when a count goes
+up, set a limit for `waiting_for_details`, `guessed_categories` or `missing_parts`.
 
 ### Household settings
 
@@ -88,6 +139,50 @@ Unknown sections, extra fields and attempts to replace built-in labels fail the 
 | yes/no | `TRUE` or `FALSE` |
 | account | An account opened in the ledger, such as `Expenses:Music` or `"Expenses:Music"` |
 | business | A business key such as `"music"`, or `"none"` even without settings |
+
+## Bank files
+
+`bank` brings files you downloaded into the ledger, in four steps. Each prints what it would change. Add `--write` to do it.
+
+    bank rows import.toml         # add what's missing; put the bank's ID on what's already there
+    bank transfers import.toml    # join the two halves of each transfer
+    bank loans import.toml        # split loan payments into principal, interest and escrow
+    bank reconcile import.toml    # add bank balances, then mark the entries that are proven
+
+List your accounts and files in `import.toml`; see [`examples/import.toml`](examples/import.toml). It reads OFX and QFX
+files, and Fidelity's account history CSV. Keep one ledger file for each year, such as `history/2030.beancount`.
+
+- Loading a file twice, or files that overlap, adds nothing twice. Identical purchases on one day stay separate.
+- A row matches an entry with the same amount, up to 6 days apart. Entries the bank's file doesn't have are listed.
+- Two halves join only when they're within 7 days, both read like a payment or transfer, a card payment names the card's
+  bank, and there's only one possible partner. Otherwise it asks. Settle one by adding both bank IDs to `pairs`.
+- A joined entry takes the earlier date. The other side keeps its bank's date and text in `bank_date` and `bank_text`.
+- `reconcile` stops if an account is off by even a cent. A balance that contradicts its own file isn't used.
+- `reconcile` also takes a balance with no files, for a lender that only sends statements. See the example.
+- Every other line in the ledger stays as it was. If the result has errors, all the files are put back.
+
+### Loan payments
+
+Put a loan's terms on its `open` entry, and `bank loans` splits each monthly payment:
+
+    2030-01-15 open Liabilities:Loans:Home
+      loan_rate: 6                 ; percent a year
+      loan_payment: 1000.00 USD    ; principal and interest, without escrow
+      loan_waiting: "Expenses:Uncategorized:Mortgage"
+      loan_interest: "Expenses:Interest"
+      loan_escrow: "Assets:Escrow"
+
+Add a `[[place]]` in `import.toml` that sends the payments to the `loan_waiting` account. Each loan needs its own. Leave out
+`loan_escrow` if there isn't any.
+
+- Interest is what's owed times the monthly rate, rounded to nine decimals and then to the cent. Anything paid beyond
+  `loan_payment` is escrow, so a new escrow amount needs no setting. It prints a note when escrow changes.
+- It asks, and leaves that payment and later ones alone, when payments aren't 20 to 45 days apart, when one is short or the
+  last, or when escrow changes by over 10% of the regular payment. That could be extra principal. Split that one by hand
+  and run it again.
+- A split is a calculation, so it stays `!` until the lender reports a balance for the loan and its escrow. Add them to
+  `import.toml` when a statement comes. A wrong split or a missed payment would make them fail.
+- Interest earned and bills paid inside the escrow account aren't in your bank's files. Enter those from the lender's papers.
 
 ## What's due
 

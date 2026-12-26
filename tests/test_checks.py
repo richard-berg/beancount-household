@@ -1,11 +1,12 @@
 """All data here is made up."""
 
+import pickle
 import subprocess
 
 import pytest
 from beancount import loader
 
-from beancount_household import checks
+from beancount_household import checks, cli
 
 
 def test_ledger_checks():
@@ -69,3 +70,24 @@ def test_invalid_limit_keeps_other_checks(tmp_path, value):
         f"{limits}: uncategorized must be a nonnegative integer",
     ]
     assert notes == [f"import_discrepancies: 0, down from 2; lower the limit in {limits}"]
+
+
+def test_an_out_of_date_cache_is_ignored(tmp_path, capsys):
+    """Beancount keeps a cache beside the ledger. A copied one still describes the original."""
+    original, copy = tmp_path / "a" / "main.beancount", tmp_path / "b" / "main.beancount"
+    text = """2030-01-01 open Assets:Bank
+  owner: "Sam"
+2030-01-01 open Expenses:Uncategorized
+2030-01-02 * "Shop" ""
+  Assets:Bank  -5 USD
+  Expenses:Uncategorized  5 USD
+"""
+    for path, content in ((original, "2030-01-01 open Assets:Bank\n"), (copy, text)):
+        path.parent.mkdir()
+        path.write_text(content)
+    (copy.parent / ".main.beancount.picklecache").write_bytes(pickle.dumps(loader.load_file(str(original))))
+    assert len(loader.load_file(str(copy))[0]) == 1  # the trap: it reads the original
+    counts = checks.run(str(copy))[2]
+    assert (counts["accounts_without_owner"], counts["uncategorized"]) == (0, 1)
+    cli.main(["incomplete", str(copy)])
+    assert "1 incomplete" in capsys.readouterr().out

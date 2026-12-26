@@ -138,15 +138,16 @@ def tables(rows):
                     continue
                 first = first or w
                 if wide:
-                    if w["x1"] >= xy: y = num(w["text"])
-                    elif xa and w["x1"] >= xa: a = num(w["text"])
+                    # bold totals end a point or two left of their heading
+                    if w["x1"] >= xy - 4: y = num(w["text"])
+                    elif xa and w["x1"] >= xa - 4: a = num(w["text"])
                 elif abs(w["x1"] - xy) < 6: y = num(w["text"])
                 elif xa and abs(w["x1"] - xa) < 6: a = num(w["text"])
             label = text([w for w in seg if not first or w["x1"] < first["x0"]])
             label = re.sub(r"\s*\d\d/\d\d/\d{4}.*$", "", label).strip(" -")
             label = re.sub(r"(\s+[\d.]+)+$", "", label)
             if first is None:
-                if wide and label and found and found[-1][0] == sec and found[-1][1] != "Total:" and label not in SECTIONS:
+                if wide and label and found and found[-1][0] == sec and found[-1][1] not in ("Total:", *SECTIONS) and label not in SECTIONS:
                     found[-1][1] += " " + label
             elif a is not None or y is not None:
                 found.append([sec, label, a, y])
