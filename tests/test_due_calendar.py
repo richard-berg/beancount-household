@@ -86,6 +86,11 @@ def test_unconfirmed_date_is_marked():
     ("spend $1,234.56, then wait", "spend [amount], then wait"),
     ("pay US$ 70 or $3k", "pay [amount] or [amount]"),
     ("pay 75 dollars", "pay [amount]"),
+    ("pay 75 USD", "pay [amount]"),
+    ("pay USD 75", "pay [amount]"),
+    ("pay USD 1,200.50, then wait", "pay [amount], then wait"),
+    ("USD 2030-03-15, card #1111", "USD 2030-03-15, card #1111"),
+    ("USD 03/15/2030", "USD 03/15/2030"),
     ("pay 12.34.", "pay [amount]."),
     ("pay 1,234", "pay [amount]"),
     ("pay 5k", "pay [amount]"),
@@ -96,6 +101,35 @@ def test_unconfirmed_date_is_marked():
 def test_amounts_stay_out(text, expected):
     thing = item(step(type="hold until", held="5000"), name="Plan")
     assert due_calendar.hide_amounts(thing, text) == expected
+
+
+@pytest.mark.parametrize("credit, spending, expected", [
+    ("USD 75", "USD 1,200.50", "[amount]"),
+    ("USD 75/month", "USD 1,200.50/month", "[amount]/month"),
+])
+def test_currency_first_usd_is_hidden_except_in_the_source(credit, spending, expected):
+    source = f"Acme terms: {credit} after spending {spending}"
+    thing = item(step(text=f"spend {spending}"),
+                 step(2, "2030-03-15", after=1, text=f"check {credit} credit for {spending} spent on card #1111"),
+                 name=f"Acme {credit} credit", source=source)
+    event = events(export(thing)[0])["thing-1"]
+    assert event["SUMMARY"] == f"Acme {expected} credit: do by, spend {expected}"
+    assert event["DESCRIPTION"].splitlines()[1:] == [
+        f"Then: check {expected} credit for {expected} spent on card #1111, do by 2030-03-15",
+        f"Source: {source}",
+    ]
+
+
+def test_slash_separated_usd_amounts_are_both_hidden():
+    fees = "Acme annual/monthly fees USD 1,200.50/USD 75"
+    hidden = "Acme annual/monthly fees [amount]/[amount]"
+    thing = item(step(text="review fees"), step(2, "2030-03-15", after=1, text=fees), name=fees, source=fees)
+    event = events(export(thing)[0])["thing-1"]
+    assert event["SUMMARY"] == f"{hidden}: do by, review fees"
+    assert event["DESCRIPTION"].splitlines()[1:] == [
+        f"Then: {hidden}, do by 2030-03-15",
+        f"Source: {fees}",
+    ]
 
 
 def test_recorded_amounts_never_reach_the_file():
