@@ -23,7 +23,7 @@ def test_copy_has_no_logins_and_converts_to_the_same_data(tmp_path, capsys):
     assert cli.main(["sanitize-acemoney", str(raw), str(copy)]) == 0
     text = gzip.decompress(copy.read_bytes()).decode("cp1252")
     out = "".join(capsys.readouterr())
-    for gone in (SECRET, "UserID", "8642", "bank.example", "stripes", "me2", "k-123"):
+    for gone in (SECRET, "UserID", "8642", "bank.example", "stripes", "me2", "k-123", "opensesame"):
         assert gone not in text and (gone == "UserID" or gone not in out)
     assert 'Number="123"' in text and "Card &amp; Co" in text
     assert "Account Password 1" in out and "Account Zebra 1" in out and "OnlineCollection element 1" in out
@@ -59,19 +59,18 @@ def test_unusual_characters_survive(tmp_path):
 
 
 @pytest.mark.parametrize(("old", "new", "where"), [
-    ('Date="2030-01-03"', 'Date="2030-01-03" Comment="use hunter2 here"', "TransactionID 2 2030-01-03: Comment repeats"),
-    ('SplitItem Amount="130"', 'SplitItem Amount="130" Comment="hunter2"', "TransactionID 1 2030-01-02: Comment repeats"),
+    ('Date="2030-01-03"', 'Date="2030-01-03" Comment="my password is hunter2"', "TransactionID 2 2030-01-03: Comment looks"),
+    ('SplitItem Amount="130"', 'SplitItem Amount="130" Comment="Login: me, hunter2"', "TransactionID 1 2030-01-02: Comment looks"),
     ('Number="123"', 'Number="123" Comment="Security answer: Rex"', "AccountID 1: Comment looks like it holds a login"),
     ('Number="123"', 'Number="123" Comment="PIN = 97531"', "AccountID 1: Comment looks like it holds a login"),
-    ('Name="Shop"', 'Name="Shop opensesame"', "PayeeID 1: Name repeats"),
-    ('Name="Shop"', 'Name="hunter2"', "PayeeID 1: Name repeats"),
+    ('Name="Shop"', 'Name="Shop pwd=hunter2"', "PayeeID 1: Name looks"),
 ])
 def test_refuses_logins_in_kept_text_without_showing_them(tmp_path, capsys, old, new, where):
     raw, copy = export(tmp_path, EXTRA.replace(old, new)), tmp_path / "copy.xml.gz"
     assert cli.main(["sanitize-acemoney", str(raw), str(copy)]) == 1
     out = "".join(capsys.readouterr())
     assert where in out and not copy.exists()
-    assert all(s not in out for s in (SECRET, "opensesame", "Rex", "97531"))
+    assert all(s not in out for s in (SECRET, "Rex", "97531"))
 
 
 def test_ordinary_text_is_not_mistaken_for_a_login(tmp_path):

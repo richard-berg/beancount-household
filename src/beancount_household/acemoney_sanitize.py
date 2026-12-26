@@ -38,9 +38,7 @@ KEEP: dict = {
         "InvestmentTransaction": (("Count", "Dividend", "Price", "Commission"), {"InvestmentTransactionType": (("Type",), {}), "InvestmentID": ID}),
     })}),
 }
-SECRET_FIELD = re.compile(r"(?i)pass|pwd|pin$|secret|answer")
 SECRET_TEXT = re.compile(r"(?i)\b(password|passwd|passcode|pwd|pin|log-?in|user ?name|user ?id|security (question|answer))\b\s*(is\b|[:=])")
-SHORTEST = 4  # shorter passwords would match ordinary numbers
 
 
 class SanitizeError(ValueError):
@@ -51,9 +49,8 @@ def sanitize(path):
     """Return (the copy as XML bytes, a count of each kind of field left out). Never puts a value in an error."""
     original = acemoney.parse(path)
     dropped: collections.Counter[str] = collections.Counter()
-    secrets: set[str] = set()
-    copy = _copy(original, ((), KEEP), dropped, secrets)
-    if problems := list(_leaks(copy, secrets)):
+    copy = _copy(original, ((), KEEP), dropped)
+    if problems := list(_leaks(copy)):
         raise SanitizeError("\n".join(problems))
     xml = ET.tostring(copy, encoding="windows-1252", xml_declaration=True)
     if _rows(acemoney.parse(xml)) != _rows(original):
@@ -73,38 +70,33 @@ def write(path, out, force=False):
     return dropped
 
 
-def _copy(element, rule, dropped, secrets):
+def _copy(element, rule, dropped):
     attributes, children = rule
     new = ET.Element(element.tag)
     for name, value in element.attrib.items():
         if name in attributes:
             new.set(name, value)
         else:
-            _drop(element, name, value, dropped, secrets)
+            dropped[f"{element.tag} {name}"] += 1
     if (element.text or "").strip():
         dropped[f"{element.tag} text"] += 1
     for child in element:
         if (child.tail or "").strip():
             dropped[f"{element.tag} text"] += 1
         if below := children.get(child.tag, children.get("*")):
-            new.append(_copy(child, below, dropped, secrets))
+            new.append(_copy(child, below, dropped))
             continue
         dropped[f"{child.tag} element"] += 1
         for e in child.iter():
-            for name, value in e.attrib.items():
-                _drop(e, name, value, dropped, secrets)
+            dropped.update(f"{e.tag} {name}" for name in e.attrib)
     return new
 
 
-def _drop(element, name, value, dropped, secrets):
-    dropped[f"{element.tag} {name}"] += 1
-    if (SECRET_FIELD.search(name) or SECRET_FIELD.search(element.tag)) and len(value.strip()) >= SHORTEST:
-        secrets.add(value.strip())
+def _leaks(copy):
+    """Name each kept field that looks like it holds a login, without showing it.
 
-
-def _leaks(copy, secrets):
-    """Name each kept field that repeats a password or looks like it holds a login, without showing it."""
-    known = re.compile("|".join(rf"(?<!\w){re.escape(s)}(?!\w)" for s in sorted(secrets))) if secrets else None
+    AceMoney encodes its passwords, so a plain one in a comment can't be found by comparing them.
+    """
     for collection in copy:
         for entry in collection:
             ids = [f"{i.tag} {i.get('ID')}" for i in entry if i.tag in ("TransactionID", "PayeeID", "CategoryID", "InvestmentID")][:1]
@@ -113,9 +105,7 @@ def _leaks(copy, secrets):
             where = " ".join([collection.tag, *ids, entry.get("Date", "")]).strip()
             for e in entry.iter():
                 for name, value in e.attrib.items():
-                    if known and known.search(value):
-                        yield f"{where}: {name} repeats a password from the export; change it in AceMoney and export again"
-                    elif SECRET_TEXT.search(value):
+                    if SECRET_TEXT.search(value):
                         yield f"{where}: {name} looks like it holds a login; change it in AceMoney and export again"
 
 

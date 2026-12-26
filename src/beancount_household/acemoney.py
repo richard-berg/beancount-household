@@ -82,7 +82,7 @@ def read_xml(path):
 
 
 def parse(source, *, logins=True):
-    """Parse a file, or the bytes of one. Only the sanitizer needs the logins, to look for them elsewhere."""
+    """Parse a file, or the bytes of one. The sanitizer keeps the logins here so it can count what it leaves out."""
     raw = source if isinstance(source, bytes) else Path(source).read_bytes()
     if raw.startswith(b"\x1f\x8b"):
         raw = gzip.decompress(raw)

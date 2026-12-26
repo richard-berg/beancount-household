@@ -151,9 +151,10 @@ Then export your file from AceMoney as XML and run `convert-acemoney`. If it rep
 `examples/acemoney.toml`. Limits: US dollars only, and tax lots, cost basis and capital gains are not converted.
 
 The export holds your online banking user names and passwords. To keep a copy, run `sanitize-acemoney`, then delete the
-export. The copy has only the fields the converter reads, plus share prices and commissions, and the other two commands accept it in place of the export.
-It refuses to write if a comment, payee or other kept text repeats a password or looks like a login, and says where. The
-copy still has account numbers and every transaction, so keep it private.
+export. The copy has only the fields the converter reads, plus share prices and commissions. The other two commands
+accept it in place of the export. If a comment, payee or other kept text looks like a login, such as "password: ...", it
+says where and writes nothing. It can't recognize a password without a label like that. The copy still has account numbers
+and every transaction, so keep it private.
 
 ## Development
 
