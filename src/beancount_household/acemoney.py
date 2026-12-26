@@ -154,7 +154,21 @@ def decimal_text(element, attribute):
         raise ValueError(f"invalid AceMoney {attribute}: expected a finite decimal number")
     if not getcontext().Emin <= value.adjusted() <= getcontext().Emax:
         raise ValueError(f"invalid AceMoney {attribute}: decimal exponent out of range")
-    return str(value)
+    return str(without_noise(value))
+
+
+def without_noise(value):
+    """Undo AceMoney's floating-point noise: it exports 9.37 as 9.369999999999999.
+
+    A binary float has at most 17 significant digits. When a shorter decimal is the same float, that is what was
+    entered. Amounts in whole cents, or with more digits than a float holds, are already exact.
+    """
+    digits, exponent = value.as_tuple()[1:]
+    if exponent < -2 and len(digits) <= 17:
+        shortest = D(repr(float(value)))
+        if len(shortest.as_tuple().digits) < len(digits):
+            return shortest
+    return value
 
 
 def dec(x):
