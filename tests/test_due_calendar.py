@@ -90,6 +90,8 @@ def test_unconfirmed_date_is_marked():
     ("pay USD 75", "pay [amount]"),
     ("pay USD 1,200.50, then wait", "pay [amount], then wait"),
     ("USD 2030-03-15, card #1111", "USD 2030-03-15, card #1111"),
+    ("USD 2030/03/15", "USD 2030/03/15"),
+    ("USD 2030.03.15", "USD 2030.03.15"),
     ("USD 03/15/2030", "USD 03/15/2030"),
     ("USD 15/Mar/2030", "USD 15/Mar/2030"),
     ("USD 15 March 2030", "USD 15 March 2030"),
@@ -116,6 +118,7 @@ def test_amounts_stay_out(text, expected):
 @pytest.mark.parametrize("credit, spending, expected", [
     ("USD 75", "USD 1,200.50", "[amount]"),
     ("USD 75/month", "USD 1,200.50/month", "[amount]/month"),
+    ("USD 2030.03/month", "USD 1200.50/month", "[amount]/month"),
 ])
 def test_currency_first_usd_is_hidden_except_in_the_source(credit, spending, expected):
     source = f"Acme terms: {credit} after spending {spending}"
@@ -130,8 +133,9 @@ def test_currency_first_usd_is_hidden_except_in_the_source(credit, spending, exp
     ]
 
 
-def test_slash_separated_usd_amounts_are_both_hidden():
-    fees = "Acme annual/monthly fees USD 1,200.50/USD 75"
+@pytest.mark.parametrize("annual", ["USD 1,200.50", "USD 1200.50"])
+def test_slash_separated_usd_amounts_are_both_hidden(annual):
+    fees = f"Acme annual/monthly fees {annual}/USD 75"
     hidden = "Acme annual/monthly fees [amount]/[amount]"
     thing = item(step(text="review fees"), step(2, "2030-03-15", after=1, text=fees), name=fees, source=fees)
     event = events(export(thing)[0])["thing-1"]
