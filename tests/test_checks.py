@@ -1,5 +1,6 @@
 """All data here is made up."""
 
+import pickle
 import subprocess
 
 import pytest
@@ -69,3 +70,15 @@ def test_invalid_limit_keeps_other_checks(tmp_path, value):
         f"{limits}: uncategorized must be a nonnegative integer",
     ]
     assert notes == [f"import_discrepancies: 0, down from 2; lower the limit in {limits}"]
+
+
+def test_check_ignores_an_out_of_date_cache(tmp_path):
+    """Beancount keeps a cache beside the ledger. A copied one still describes the original."""
+    original, copy = tmp_path / "a", tmp_path / "b"
+    for folder in (original, copy):
+        folder.mkdir()
+        (folder / "main.beancount").write_text("2030-01-01 open Assets:Bank\n  owner: \"Sam\"\n")
+    (copy / "main.beancount").write_text("2030-01-01 open Assets:Bank\n")
+    (copy / ".main.beancount.picklecache").write_bytes(pickle.dumps(loader.load_file(str(original / "main.beancount"))))
+    assert len(loader.load_file(str(copy / "main.beancount"))[0][0].meta) == 3  # the trap: it reads the original
+    assert checks.run(str(copy / "main.beancount"))[2]["accounts_without_owner"] == 1

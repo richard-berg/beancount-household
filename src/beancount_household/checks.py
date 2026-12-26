@@ -12,10 +12,9 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from beancount import loader
 from beancount.core import data
 
-from . import household, labels, status
+from . import household, labels, ledger_edit, status
 
 IDS = ("ace_id", "paystub", "bank_id")  # each value may appear once. On a posting, a bank_id is only compared within its account
 OPTIONAL = ("guessed_categories", "missing_parts", "waiting_for_details")  # shown when there are any; fail only if a limit is set
@@ -86,7 +85,7 @@ def file_problems(root):
 def run(ledger, limits_file=None, settings_file=None):
     """Check a ledger. Without a limits file, no known problems are tolerated."""
     ledger = os.path.expandvars(os.path.expanduser(ledger))  # as Beancount does, so household.toml is found beside it
-    entries, errors, options = loader.load_file(ledger)
+    entries, errors, options = ledger_edit.load(ledger)
     problems: list[str] = []
     duplicates = set()
     settings = None

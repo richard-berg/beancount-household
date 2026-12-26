@@ -40,7 +40,10 @@ def legs(stub, config):
         if last4 not in config["banks"]:
             raise StubError(f"{stub.source}: no ledger account configured for ...{last4}")
         out.append((config["banks"][last4], amount, None))
-    out.append((emp["gross"], -stub.gross, None))
+    # earnings that aren't pay, such as an employer sending a returned deposit again
+    other = {k: v for k, v in stub.current.get("Earnings", {}).items() if v and k in emp.get("earnings", {})}
+    out.append((emp["gross"], -(stub.gross - sum(other.values(), D(0))), None))
+    out.extend((emp["earnings"][k], -v, k) for k, v in other.items())
     for sec in (*SPENT, BENEFITS):
         for line, v in stub.current.get(sec, {}).items():
             if not v or (sec == BENEFITS and line in emp.get("ignored_benefits", ())):

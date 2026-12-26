@@ -26,8 +26,12 @@ class EditError(ValueError):
 
 
 def load(main: str):
-    """Load without Beancount's cache. A copied ledger brings a cache that still names the original's files, and edits
-    made through it would change the original."""
+    """Load without Beancount's cache.
+
+    A copied ledger brings a cache that still names the original's files, and edits made through it would change the
+    original. A cache saved while the files were changing can also stay out of date.
+    """
+    main = os.path.abspath(os.path.expandvars(os.path.expanduser(main)))
     return loader._uncached_load_file(main, log_timings=None, extra_validations=None, encoding=None)
 
 
@@ -142,6 +146,11 @@ class Ledger:
         if end < len(self._lines[name]) and not self._lines[name][end].strip():
             self._deleted.add((name, end))
         self._expect -= 1
+
+    def append(self, txn, text: str) -> None:
+        """Add postings at the end of a transaction."""
+        name, _, end = self.block(txn)
+        self._after[name, end - 1].append(text)
 
     def insert(self, when: date, text: str) -> None:
         """Add an entry to the file that holds its year, in date order."""
