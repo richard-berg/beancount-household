@@ -16,6 +16,7 @@ import pdfplumber
 
 ZERO = D(0)
 NUM = re.compile(r"^-?\$?\(?[\d,]+\.\d+\)?$")
+WORKDAY_DATES = re.compile(r"\d\d/\d\d/\d{4} \d\d/\d\d/\d{4} (\d\d/\d\d/\d{4})")
 SECTIONS = ("Earnings", "Employee Taxes", "Pre Tax Deductions", "Post Tax Deductions",
             "Employer Paid Benefits", "Taxable Wages")
 
@@ -141,16 +142,19 @@ def workday(path):
         pages = [lines(p) for p in pdf.pages]
     groups = []
     for n, rows in enumerate(pages, 1):
-        if any(re.search(r"\d\d/\d\d/\d{4} \d\d/\d\d/\d{4} \d\d/\d\d/\d{4}", text(r)) for r in rows):
+        if any(WORKDAY_DATES.search(text(r)) for r in rows):
             groups.append((n, list(rows)))
         elif groups:
             groups[-1][1].extend(rows)
+    if not groups:
+        raise StubError(f"{path}: no Workday paycheck date row found (pay period begin, end and check date)")
     for n, rows in groups:
         s = None
+        found_current = False
         header = "\n".join(text(r) for r in rows[:15])
         for r in rows:
             t = text(r)
-            m = re.search(r"\d\d/\d\d/\d{4} \d\d/\d\d/\d{4} (\d\d/\d\d/\d{4})", t)
+            m = WORKDAY_DATES.search(t)
             if m and not s:
                 s = Stub(path, n, "workday", datetime.strptime(m[1], "%m/%d/%Y").date(), text=header)
             if s is None:
@@ -158,11 +162,12 @@ def workday(path):
             m = re.match(r"Current ([\d,.]+) [\d,.]+ [\d,.]+ [\d,.]+ ([\d,.]+)$", t)
             if m:
                 s.gross, s.net = num(m[1]), num(m[2])
+                found_current = True
             m = re.search(r"\*{4,}(\d{4}) (?:([\d,]+\.\d\d) USD|([\d,]+\.\d\d))", t)
             if m:
                 s.deposits.append((m[1], num(m[2] or m[3])))
-        if s is None:
-            continue
+        if s is None or not found_current:
+            raise StubError(f"{path} p{n}: missing or incomplete Workday Current summary")
         for sec, label, a, y in tables(rows):
             if label in ("Total:",) + SECTIONS:
                 if a is not None:

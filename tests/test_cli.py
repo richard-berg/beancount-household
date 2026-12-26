@@ -1,8 +1,10 @@
 """All data here is made up."""
 
+from pathlib import Path
+
 import pytest
 from test_acemoney import XML
-from test_paystubs import payslip
+from test_paystubs import DATES, ZERO_CURRENT, WorkdayPage, payslip, workday_pdfs
 
 from beancount_household import cli
 
@@ -47,3 +49,22 @@ ignored_benefits = ["Employer Dental"]
     assert cli.main(["paystub", "--config", str(config), str(bad), str(good)]) == 1
     got = capsys.readouterr()
     assert '2030-01-15 * "Acme"' in got.out and "incomplete Workday export" in got.err
+
+
+def test_paystub_rejects_incomplete_workday_pdfs_and_prints_only_valid_file(monkeypatch, capsys):
+    config = Path(__file__).parent.parent / "examples" / "paystubs.toml"
+    workday_pdfs(monkeypatch, {
+        "undated.pdf": [WorkdayPage(ZERO_CURRENT)],
+        "missing.pdf": [WorkdayPage(DATES)],
+        "good.pdf": [WorkdayPage(DATES, "Current 100.00 0.00 0.00 0.00 100.00",
+                                 "Earnings", "Description Amount YTD", "Regular 100.00 100.00",
+                                 "Payment Information", "****1111 100.00 USD")],
+    })
+    status = cli.main(["paystub", "--config", str(config), "undated.pdf", "missing.pdf", "good.pdf"])
+    got = capsys.readouterr()
+    assert status == 1
+    assert "PROBLEM undated.pdf" in got.err and "date row" in got.err
+    assert "PROBLEM missing.pdf p1" in got.err and "Current" in got.err
+    assert got.out.count("Paycheck") == 1
+    assert 'paystub: "good.pdf p1"' in got.out
+    assert "Assets:Bank:Checking  100.00 USD" in got.out
