@@ -7,6 +7,7 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 | `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub, or puts it in the ledger |
 | `check main.beancount` | Finds invalid labels, duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
 | `incomplete main.beancount` | Lists entries that still need a category, details or a clear payee |
+| `business report YEAR` | Shows income, expenses, profit and missing details for each business |
 | `bank STEP import.toml` | Brings downloaded bank files into a ledger, joins transfers, and proves balances |
 | `due` | Shows what needs doing next, from one dated list of money owed, credits, offers and deadlines |
 | `scan` | Finds secrets and source documents in the files git would commit |
@@ -139,6 +140,31 @@ Unknown sections, extra fields and attempts to replace built-in labels fail the 
 | yes/no | `TRUE` or `FALSE` |
 | account | An account opened in the ledger, such as `Expenses:Music` or `"Expenses:Music"` |
 | business | A business key such as `"music"`, or `"none"` even without settings |
+
+## Business costs
+
+`business report` adds up a year for each business in [household.toml](examples/household.toml), from labels on ordinary
+entries. It only reads the ledger. Try it on the example:
+
+    uv run beancount-household business report 2030 --ledger examples/main.beancount
+
+`--business music` shows just one. Without `--ledger`, it reads `main.beancount` in this folder.
+
+| Label | Example | Meaning |
+|---|---|---|
+| `business` | `"music"` | A key from the settings. `"none"` takes a posting out of its transaction's label |
+| `purpose` | `"Scores for the spring concert"` | Why it was for the business |
+| `receipt` | `"email 2030-02-03"` | Where the receipt is. It isn't opened or checked |
+| `added` | `2030-02-03` | The day the label was added |
+| `client` | `"Acme Choir"` | Who paid, on income |
+
+- Put labels on a transaction, or on one posting to override it. Only `Income:` and `Expenses:` postings count, whichever
+  account paid. Categories stay as they are, so spending reports don't change.
+- Expenses are grouped by the `tax_line` on the category's `open` entry, or on the closest account above it.
+- **To fix** lists missing details, labels added over 60 days after the purchase, and expenses still marked `!`. These don't
+  change the exit code. Refunds need no purpose, receipt or added date.
+- Wrong labels and other currencies are problems, with exit code 1. The rest still prints. A ledger with errors gets no report.
+- It doesn't decide what can be deducted.
 
 ## Bank files
 

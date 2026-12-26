@@ -13,6 +13,7 @@ from . import (
     acemoney_sanitize,
     bank_files,
     bank_import,
+    business_report,
     checks,
     due_commands,
     entries,
@@ -47,6 +48,12 @@ def main(argv=None):
     c.add_argument("step", choices=("rows", "transfers", "loans", "reconcile"))
     c.add_argument("config", help="see examples/import.toml")
     c.add_argument("--write", action="store_true", help="change the ledger; without this, only show what would change")
+    c = sub.add_parser("business", help="report a year's income, expenses and missing details for each business")
+    c.add_argument("action", choices=("report",))
+    c.add_argument("year", type=int)
+    c.add_argument("--business", metavar="KEY", help="only this one")
+    c.add_argument("--ledger", default="main.beancount", help="default: main.beancount in this folder")
+    c.add_argument("--settings", help="businesses and labels (default: household.toml beside the ledger)")
     c = sub.add_parser("scan", help="look for secrets and source documents in the files git would commit")
     c.add_argument("root", nargs="?", default=".")
     c = sub.add_parser("convert-acemoney", help="build a ledger's history from an AceMoney XML export, then verify it")
@@ -98,6 +105,14 @@ def main(argv=None):
             print(f"{len(questions)} need an answer")
             for question in questions:
                 print(f"ASK {question}")
+    elif args.command == "business":
+        try:
+            text, problems = business_report.run(args.ledger, args.year, args.business, args.settings)
+        except (OSError, ValueError) as e:
+            problems = str(e).split("\n")
+        else:
+            print(text)
+            limit = len(problems)
     elif args.command == "scan":
         problems = list(checks.file_problems(args.root))
     elif args.command == "due":
