@@ -1,0 +1,41 @@
+; Made-up purchases and income for the business report.
+include "by-hand.beancount"
+
+2030-01-01 open Assets:Checking USD
+  owner: "Sam"
+2030-01-01 open Liabilities:Cards:Example5 USD
+  owner: "Sam"
+2030-01-01 open Income:Performing USD
+2030-01-01 open Expenses:Education:Lessons USD
+  tax_line: "Other: lessons"
+2030-01-01 open Expenses:Music USD
+  tax_line: "Supplies"
+2030-01-01 open Expenses:Gifts USD
+2030-01-01 open Expenses:Parking USD
+
+2030-02-03 * "Acme Voice Studio" "Lesson"
+  business: "music"
+  purpose: "Prepare for the spring concert"
+  receipt: "email 2030-02-03"
+  added: 2030-02-03
+  Liabilities:Cards:Example5   -80 USD
+  Expenses:Education:Lessons    80 USD
+
+2030-03-10 * "Acme Choir" "Spring concert"
+  Assets:Checking              300 USD
+  Income:Performing           -300 USD
+    business: "music"
+    client: "Acme Choir"
+
+2030-04-02 * "Acme Music" "Scores, and a present"
+  Assets:Checking              -75 USD
+  Expenses:Music                45 USD
+    business: "music"
+    purpose: "Scores for the spring concert"
+    added: 2030-07-01
+  Expenses:Gifts                30 USD
+
+2030-04-20 * "Acme Music" "Returned one score"
+  Assets:Checking               15 USD
+  Expenses:Music               -15 USD
+    business: "music"
