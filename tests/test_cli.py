@@ -1,8 +1,10 @@
 """All data here is made up."""
 
+from pathlib import Path
+
 import pytest
 from test_acemoney import XML
-from test_paystubs import payslip
+from test_paystubs import DATES, EARNINGS, ZERO_CURRENT, WorkdayPage, payslip, workday_pdfs
 
 from beancount_household import cli
 
@@ -58,3 +60,32 @@ def test_check_rejects_invalid_limit(tmp_path, capsys, value):
     got = capsys.readouterr()
     assert got.err == f"PROBLEM {limits}: accounts_without_owner must be a nonnegative integer\n"
     assert "note:" not in got.out
+
+
+@pytest.mark.parametrize("bad_page, problem", [
+    (WorkdayPage(ZERO_CURRENT), "date row"),
+    (WorkdayPage(DATES), "Current"),
+    (WorkdayPage(DATES, *EARNINGS, "Absences 1.00 1.00 10.00 10.00 10.00", ZERO_CURRENT), "Current"),
+    (WorkdayPage(DATES, "Current 0.00 . 0.00 0.00 0.00"), "Current"),
+    (WorkdayPage(DATES, "Current . 0.00 0.00 0.00 0.00"), "Current"),
+    (WorkdayPage(DATES, "Current 0.00 100.00 0.00 0.00 0.00"), "net"),
+], ids=["undated", "missing", "only-in-earnings", "malformed-deduction", "malformed-gross", "unbalanced"])
+def test_paystub_rejects_incomplete_workday_pdf_and_prints_only_valid_file(monkeypatch, capsys, bad_page, problem):
+    config = Path(__file__).parent.parent / "examples" / "paystubs.toml"
+    workday_pdfs(monkeypatch, {
+        "bad.pdf": [bad_page],
+        "good.pdf": [WorkdayPage(DATES, "Current 1,000.00 100.00 0.00 0.00 900.00",
+                                 "Earnings", "Description Amount YTD", "Current 1,000.00 1,000.00",
+                                 "Pre Tax Deductions", "Description Amount YTD", "401k 100.00 100.00",
+                                 "Payment Information", "****1111 900.00 USD")],
+    })
+    status = cli.main(["paystub", "--config", str(config), "bad.pdf", "good.pdf"])
+    got = capsys.readouterr()
+    assert status == 1
+    assert "PROBLEM bad.pdf" in got.err and problem in got.err
+    assert got.out.count("Paycheck") == 1
+    assert 'paystub: "good.pdf p1"' in got.out
+    assert "bad.pdf" not in got.out
+    assert "Income:Wages:Gross-Pay  -1000.00 USD" in got.out
+    assert "Assets:Investments:401k  100.00 USD" in got.out
+    assert "Assets:Bank:Checking  900.00 USD" in got.out
