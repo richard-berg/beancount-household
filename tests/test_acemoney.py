@@ -1,12 +1,15 @@
 """All data here is made up."""
 
+from decimal import Decimal
+
 import pytest
 
 from beancount_household import acemoney
 
-XML = '''<?xml version="1.0"?><AceMoney>
+XML_TEMPLATE = '''<?xml version="1.0"?><AceMoney>
 <AccountCollection>
-<Account Name="Bank" Number="123" InitialBalance="13" IsClosed="FALSE" UserID="me" SECRET><AccountID ID="1"/><AccountGroupID ID="1"/></Account>
+<Account Name="Bank" Number="123" InitialBalance="{initial}" IsClosed="FALSE" UserID="me" SECRET>
+<AccountID ID="1"/><AccountGroupID ID="1"/></Account>
 <Account Name="Card &amp; Co" InitialBalance="0" IsClosed="FALSE"><AccountID ID="2"/><AccountGroupID ID="2"/></Account>
 <Account Name="Broker" InitialBalance="0" IsClosed="TRUE"><AccountID ID="3"/><AccountGroupID ID="3"/></Account></AccountCollection>
 <AccountGroupCollection><G Name="Demand deposit"><AccountGroupID ID="1"/></G><G Name="Credit cards"><AccountGroupID ID="2"/></G>
@@ -15,7 +18,9 @@ XML = '''<?xml version="1.0"?><AceMoney>
 <PayeeCollection><P Name="Shop"><PayeeID ID="1"/></P></PayeeCollection>
 <InvestmentCollection><I Name="Acme" Symbol="ACM" 52WeekLow="1"><InvestmentID ID="1"/></I></InvestmentCollection>
 <ImportRuleCollection><R SearchString="SHOP" Payee="Shop" Category="Food"/></ImportRuleCollection>
-<TransactionCollection>
+<TransactionCollection>{transactions}</TransactionCollection></AceMoney>'''.replace("SECRET", 'Pass' + 'word="hunter2"')
+
+XML = XML_TEMPLATE.format(initial="13", transactions='''
 <T Date="2030-01-02" Amount="100"><TransactionID ID="1"/><TransactionType Type="1"/><AccountID ID="1"/><TransactionState State="2"/>
 <SplitList><SplitItem Amount="130"><CategoryID ID="1"/></SplitItem><SplitItem Amount="-30"><AccountID ID="2"/></SplitItem></SplitList></T>
 <T Date="2030-01-03" Amount="-20.5"><TransactionID ID="2"/><TransactionType Type="2"/><AccountID ID="2"/><TransactionState State="0"/>
@@ -23,17 +28,17 @@ XML = '''<?xml version="1.0"?><AceMoney>
 <T Date="2031-02-01" Amount="50"><TransactionID ID="3"/><TransactionType Type="3"/><AccountID ID="1"/><AccountID ID="3"/></T>
 <T Date="2031-02-02" Amount="-50"><TransactionID ID="4"/><TransactionType Type="2"/><AccountID ID="3"/>
 <InvestmentTransaction Count="2.5"><InvestmentTransactionType Type="1"/><InvestmentID ID="1"/></InvestmentTransaction></T>
-</TransactionCollection></AceMoney>'''.replace("SECRET", 'Pass' + 'word="hunter2"')
+''')
 
 
-def load(tmp_path):
-    (tmp_path / "a.xml").write_text(XML, encoding="cp1252")
+def load(tmp_path, xml=XML):
+    (tmp_path / "a.xml").write_text(xml, encoding="cp1252")
     return acemoney.to_sqlite(acemoney.read_xml(tmp_path / "a.xml"))
 
 
-def convert(tmp_path):
-    db = load(tmp_path)
-    assert acemoney.write(db, tmp_path) == 5
+def convert(tmp_path, xml=XML, expected=5):
+    db = load(tmp_path, xml)
+    assert acemoney.write(db, tmp_path) == expected
     main = tmp_path / "main.beancount"
     main.write_text('include "accounts.beancount"\ninclude "commodities.beancount"\ninclude "history/*.beancount"\n')
     return db, main
@@ -76,3 +81,128 @@ def test_config(tmp_path):
     toml.write_text("incom = []")
     with pytest.raises(ValueError, match="incom"):
         acemoney.load_config(toml)
+
+
+def reported_totals(problems, account):
+    [message] = [p for p in problems if account in p and "2030" in p]
+    ledger, source = message.split("ledger ")[1].split(", AceMoney ")
+    return Decimal(ledger), Decimal(source)
+
+
+def test_exact_cents_after_offsetting_withdrawal(tmp_path):
+    xml = XML_TEMPLATE.format(initial="0", transactions='''
+<T Date="2030-01-02" Amount="100000000000000.01"><TransactionID ID="1"/><TransactionType Type="1"/>
+<AccountID ID="1"/><CategoryID ID="2"/></T>
+<T Date="2030-01-03" Amount="-100000000000000.00"><TransactionID ID="2"/><TransactionType Type="2"/>
+<AccountID ID="1"/><CategoryID ID="2"/></T>
+''')
+    db, main = convert(tmp_path, xml, expected=2)
+    year = tmp_path / "history" / "2030.beancount"
+    text = year.read_text()
+    assert "Assets:Bank:Bank  100000000000000.01 USD" in text
+    assert "Assets:Bank:Bank  -100000000000000.00 USD" in text
+    assert "Expenses:Food  -100000000000000.01 USD" in text
+    assert "Expenses:Food  100000000000000.00 USD" in text
+    assert sum(Decimal(amt) for (amt,) in db.execute("select amt from post where acct = 1")) == Decimal("0.01")
+    assert acemoney.verify(db, main)[0] == []
+
+    # Change both sides of the deposit so the transaction still balances.
+    year.write_text(text.replace("100000000000000.01", "100000000000000.00"))
+    problems = acemoney.verify(db, main)[0]
+    assert reported_totals(problems, "Assets:Bank:Bank") == (Decimal(0), Decimal("0.01"))
+    assert reported_totals(problems, "Expenses:Food") == (Decimal(0), Decimal("-0.01"))
+
+
+def test_one_cent_change_when_total_gains_a_digit(tmp_path):
+    xml = XML_TEMPLATE.format(initial="0", transactions='''
+<T Date="2030-01-02" Amount="99999999999999999999999999.99"><TransactionID ID="1"/><TransactionType Type="1"/>
+<AccountID ID="1"/><CategoryID ID="2"/></T>
+<T Date="2030-01-03" Amount="0.02"><TransactionID ID="2"/><TransactionType Type="1"/>
+<AccountID ID="1"/><CategoryID ID="2"/></T>
+''')
+    db, main = convert(tmp_path, xml, expected=2)
+    year = tmp_path / "history" / "2030.beancount"
+    text = year.read_text()
+    assert "Assets:Bank:Bank  99999999999999999999999999.99 USD" in text
+    assert acemoney.verify(db, main)[0] == []
+    assert text.count("0.02 USD") == 2
+    year.write_text(text.replace("0.02 USD", "0.01 USD"))
+    problems = acemoney.verify(db, main)[0]
+    assert reported_totals(problems, "Assets:Bank:Bank") == (
+        Decimal("100000000000000000000000000.00"), Decimal("100000000000000000000000000.01"))
+    assert reported_totals(problems, "Expenses:Food") == (
+        Decimal("-100000000000000000000000000.00"), Decimal("-100000000000000000000000000.01"))
+
+
+def test_split_remainder_when_intermediate_total_gains_a_digit(tmp_path):
+    xml = XML_TEMPLATE.format(initial="0", transactions='''
+<T Date="2030-01-02" Amount="99999999999999999999999999.99"><TransactionID ID="1"/><TransactionType Type="1"/><AccountID ID="1"/>
+<SplitList>
+<SplitItem Amount="-0.02"><CategoryID ID="2"/></SplitItem>
+<SplitItem Amount="99999999999999999999999999.99"><CategoryID ID="1"/></SplitItem>
+</SplitList></T>
+''')
+    db, main = convert(tmp_path, xml, expected=1)
+    text = (tmp_path / "history" / "2030.beancount").read_text()
+    assert "Equity:Import-Discrepancy  -0.02 USD" in text
+    assert acemoney.verify(db, main)[0] == []
+
+
+def test_exact_transfers_and_splits(tmp_path):
+    xml = XML_TEMPLATE.format(initial="0", transactions='''
+<T Date="2030-01-02" Amount="100000000000000.01" TransferAmount="100000000000000.00">
+<TransactionID ID="1"/><TransactionType Type="3"/><AccountID ID="1"/><AccountID ID="2"/></T>
+<T Date="2030-01-03" Amount="-200000000000000.02"><TransactionID ID="2"/><TransactionType Type="2"/><AccountID ID="2"/>
+<SplitList>
+<SplitItem Amount="-100000000000000.00" TransferAmount="-100000000000000.01"><AccountID ID="3"/></SplitItem>
+<SplitItem Amount="-100000000000000.01"><CategoryID ID="2"/></SplitItem>
+</SplitList></T>
+<T Date="2030-01-04" Amount="-1.00"><TransactionID ID="3"/><TransactionType Type="2"/><AccountID ID="1"/></T>
+''')
+    db, main = convert(tmp_path, xml, expected=3)
+    text = (tmp_path / "history" / "2030.beancount").read_text()
+    assert "Assets:Bank:Bank  -100000000000000.01 USD" in text
+    assert "Assets:Investments:Broker  100000000000000.01 USD" in text
+    assert "Equity:Import-Discrepancy  0.01 USD" in text
+    assert text.count("Equity:Import-Discrepancy") == 1
+    assert "Expenses:Food  100000000000000.01 USD" in text
+    assert "Expenses:Uncategorized  1.00 USD" in text
+    assert acemoney.verify(db, main)[0] == []
+
+
+def test_exact_initial_balance_dividend_and_shares(tmp_path):
+    xml = XML_TEMPLATE.format(initial="-100000000000000.01", transactions='''
+<T Date="2030-01-02" Amount="100000000000000.00"><TransactionID ID="1"/><TransactionType Type="1"/><AccountID ID="1"/>
+<InvestmentTransaction Count="1" Dividend="100000000000000.01">
+<InvestmentTransactionType Type="4"/><InvestmentID ID="1"/></InvestmentTransaction></T>
+<T Date="2030-01-03" Amount="0"><TransactionID ID="2"/><TransactionType Type="1"/><AccountID ID="3"/>
+<InvestmentTransaction Count="100000000000000.001"><InvestmentTransactionType Type="5"/><InvestmentID ID="1"/></InvestmentTransaction></T>
+<T Date="2030-01-04" Amount="0"><TransactionID ID="3"/><TransactionType Type="2"/><AccountID ID="3"/>
+<InvestmentTransaction Count="100000000000000"><InvestmentTransactionType Type="6"/><InvestmentID ID="1"/></InvestmentTransaction></T>
+''')
+    db, main = convert(tmp_path, xml, expected=4)
+    text = (tmp_path / "history" / "2030.beancount").read_text()
+    assert "Assets:Bank:Bank  -100000000000000.01 USD" in text
+    assert "1.00 ACM @@ 0.01 USD" in text
+    assert "Income:Investment-Income:Dividends  -100000000000000.01 USD" in text
+    assert "Assets:Investments:Broker:ACM  100000000000000.001 ACM" in text
+    assert acemoney.verify(db, main)[0] == []
+
+
+def test_transfer_with_more_than_28_digits(tmp_path):
+    xml = XML_TEMPLATE.format(initial="0", transactions='''
+<T Date="2030-01-02" Amount="100000000000000000000000000.01"><TransactionID ID="1"/><TransactionType Type="3"/>
+<AccountID ID="1"/><AccountID ID="2"/></T>
+''')
+    db, main = convert(tmp_path, xml, expected=1)
+    text = (tmp_path / "history" / "2030.beancount").read_text()
+    assert "Assets:Bank:Bank  -100000000000000000000000000.01 USD" in text
+    assert "Liabilities:Cards:Card-and-Co  100000000000000000000000000.01 USD" in text
+    assert "Import-Discrepancy" not in text
+    assert acemoney.verify(db, main)[0] == []
+
+
+@pytest.mark.parametrize("invalid", ["not-a-number", "NaN", "Infinity", "1__0", "1e1000000", "1e-1000000"])
+def test_invalid_amount_rejected_at_import(tmp_path, invalid):
+    with pytest.raises(ValueError, match="Amount"):
+        load(tmp_path, XML.replace('Amount="100"', f'Amount="{invalid}"'))
