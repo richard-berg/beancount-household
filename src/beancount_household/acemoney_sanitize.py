@@ -46,7 +46,7 @@ class SanitizeError(ValueError):
 
 
 def sanitize(path):
-    """Return (the copy as XML bytes, a count of each kind of field left out). Never puts a value in an error."""
+    """Return (the copy as XML bytes, a count of each kind of field left out). Never show a flagged value in an error."""
     original = acemoney.parse(path)
     dropped: collections.Counter[str] = collections.Counter()
     copy = _copy(original, ((), KEEP), dropped)
@@ -92,6 +92,24 @@ def _copy(element, rule, dropped):
     return new
 
 
+def _location(collection, entry):
+    """Include only numeric IDs and ISO dates, since these fields can themselves hold logins."""
+    if collection.tag == "AccountCollection":
+        ids = entry.findall("AccountID")
+    else:
+        ids = [i for i in entry if i.tag in ("TransactionID", "PayeeID", "CategoryID", "InvestmentID")][:1]
+
+    parts = [collection.tag]
+    for i in ids:
+        value = i.get("ID", "")
+        if re.fullmatch(r"[+-]?[0-9]+", value):
+            parts.append(f"{i.tag} {value}")
+    date = entry.get("Date", "")
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date):
+        parts.append(date)
+    return " ".join(parts)
+
+
 def _leaks(copy):
     """Name each kept field that looks like it holds a login, without showing it.
 
@@ -99,10 +117,7 @@ def _leaks(copy):
     """
     for collection in copy:
         for entry in collection:
-            ids = [f"{i.tag} {i.get('ID')}" for i in entry if i.tag in ("TransactionID", "PayeeID", "CategoryID", "InvestmentID")][:1]
-            if collection.tag == "AccountCollection":
-                ids = [f"AccountID {i.get('ID')}" for i in entry.findall("AccountID")]
-            where = " ".join([collection.tag, *ids, entry.get("Date", "")]).strip()
+            where = _location(collection, entry)
             for e in entry.iter():
                 for name, value in e.attrib.items():
                     if SECRET_TEXT.search(value):
