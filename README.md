@@ -23,6 +23,8 @@ There is also a plugin that gives every posting an `owner`, for mine / hers / jo
 Copy `examples/paystubs.toml` next to your ledger and fill in your accounts. A stub that doesn't add up, or has a line
 you haven't mapped, is rejected with a message. The entry is printed, not saved.
 
+For Gusto, supply each earnings statement as a separate single-page PDF. You can pass several files to one `paystub` command.
+
 ## Checks
 
 `check main.beancount --limits checks.toml` tolerates a known number of problems while you clean up. It fails if a count goes up.

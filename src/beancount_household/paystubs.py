@@ -212,6 +212,8 @@ def workday(path):
 
 def gusto(path):
     with pdfplumber.open(path) as pdf:
+        if len(pdf.pages) != 1:
+            raise StubError(f"{path}: Gusto PDF has {len(pdf.pages)} pages. Supply each statement as a separate single-page PDF.")
         page = pdf.pages[0]
         rows, full = lines(page), page.extract_text()
     day = re.search(r"Pay Day: (\w+ \d+, \d{4})", full)
