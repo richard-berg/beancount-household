@@ -21,7 +21,7 @@ CONFIG = {
 }
 
 
-def payslip(path, taxes=(("Federal", 200, 200),), stop=None, net=700):
+def payslip(path, taxes=(("Federal", 200, 200),), stop=None, net=700, *, repeat_section=None, omit_rows=()):
     rows = [["Payslip: Someone"], ["Company Information"], ["Name", "Address"], ["Acme, LLC", "1 Road"],
             ["Payslip Information"], ["Name", "Check Date"], ["Someone", "01/15/2030"],
             ["Current and YTD Totals"],
@@ -34,19 +34,68 @@ def payslip(path, taxes=(("Federal", 200, 200),), stop=None, net=700):
             ["Employer Paid Benefits"], ["Description", "Amount", "YTD"], ["Employer Dental", 9, 9], ["401k Match", 30, 30],
             ["Payment Information"], ["Bank", "Account Number", "Amount in Pay Group Currency"],
             ["A", "******1111", 600], ["B", "******2222", 100]]
+    if repeat_section is not None:
+        # Repeat only the first data row so the second benefits table omits the 401k match.
+        start = rows.index([repeat_section])
+        rows.extend(rows[start:start + 3])
     wb = openpyxl.Workbook()
     for r in rows[:stop]:
-        wb.active.append(r)
+        if r[0] not in omit_rows:
+            wb.active.append(r)
     wb.save(path)
     return path
 
 
-def test_paycheck(tmp_path):
-    (stub,) = read(payslip(tmp_path / "a.xlsx"))
+@pytest.mark.parametrize("omit_rows", [(), ("Old Plan",)], ids=["ytd-only", "empty-post-tax"])
+def test_paycheck(tmp_path, omit_rows):
+    (stub,) = read(payslip(tmp_path / "a.xlsx", omit_rows=omit_rows))
     got = [(a, v) for a, v, _ in legs(stub, CONFIG)]
     assert got == [("Assets:Bank:Main", D(600)), ("Assets:Bank:Side", D(100)), ("Income:Wages", D(-1000)),
                    ("Expenses:Tax", D(200)), ("Assets:K401", D(100)), ("Assets:K401", D(30)), ("Income:Match", D(-30))]
     assert entry(stub, CONFIG).startswith('2030-01-15 * "Acme"')
+
+
+@pytest.mark.parametrize("section", [
+    "Employer Paid Benefits", "Company Information", "Payslip Information", "Current and YTD Totals", "Payment Information",
+    "Earnings", "Employee Taxes", "Pre Tax Deductions", "Post Tax Deductions",
+])
+def test_workday_xlsx_rejects_duplicate_section(tmp_path, section):
+    path = payslip(tmp_path / "duplicate.xlsx", repeat_section=section)
+    with pytest.raises(StubError, match=rf"duplicate\.xlsx.*duplicate.*{section}"):
+        read(path)
+
+
+def test_workday_xlsx_rejects_duplicate_benefits_after_empty_deductions(tmp_path):
+    path = payslip(tmp_path / "empty.xlsx", omit_rows=("Old Plan",), repeat_section="Employer Paid Benefits")
+    with pytest.raises(StubError, match=r"empty\.xlsx.*duplicate.*Employer Paid Benefits"):
+        read(path)
+
+
+def test_workday_xlsx_rejects_duplicate_empty_section(tmp_path):
+    taxes = (("Employee Taxes",), ("Description", "Amount", "YTD"), ("Federal", 200, 200))
+    with pytest.raises(StubError, match=r"empty\.xlsx.*duplicate.*Employee Taxes"):
+        read(payslip(tmp_path / "empty.xlsx", taxes=taxes))
+
+
+def test_workday_xlsx_rejects_repeated_title_before_column_headers(tmp_path):
+    taxes = (("Taxable Wages",), ("Taxable Wages",), ("Description", "Amount", "YTD"))
+    with pytest.raises(StubError, match=r"titles\.xlsx.*duplicate.*Taxable Wages"):
+        read(payslip(tmp_path / "titles.xlsx", taxes=taxes))
+
+
+MISSING_WORKDAY_ROWS = [
+    ({"omit_rows": ("Acme, LLC",)}, "Company Information"),
+    ({"omit_rows": ("Someone",)}, "Payslip Information"),
+    ({"omit_rows": ("Current", "YTD")}, "Current and YTD Totals"),
+    ({"omit_rows": ("Current",)}, "Current and YTD Totals"),
+]
+
+
+@pytest.mark.parametrize("options, section", MISSING_WORKDAY_ROWS)
+def test_workday_xlsx_requires_information_and_current_rows(tmp_path, options, section):
+    path = payslip(tmp_path / "missing.xlsx", **options)
+    with pytest.raises(StubError, match=rf"missing\.xlsx.*{section}"):
+        read(path)
 
 
 def test_truncated_export(tmp_path):
