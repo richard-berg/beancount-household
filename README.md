@@ -5,7 +5,7 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 | Command | What it does |
 |---|---|
 | `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub |
-| `check main.beancount` | Finds duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
+| `check main.beancount` | Finds invalid labels, duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
 | `due` | Shows what needs doing next, from one dated list of money owed, credits, offers and deadlines |
 | `scan` | Finds secrets and source documents in the files git would commit |
 | `convert-acemoney EXPORT.xml FOLDER` | Turns an AceMoney XML export into a ledger, then compares balances, share counts and category totals |
@@ -24,10 +24,67 @@ you haven't mapped, is rejected with a message. The entry is printed, not saved.
 
 ## Checks
 
-`check --limits checks.toml` tolerates a known number of problems while you clean up. It fails if a count goes up.
+`check main.beancount --limits checks.toml` tolerates a known number of problems while you clean up. It fails if a count goes up.
 
     uncategorized = 120
     accounts_without_owner = 4
+
+### Labels
+
+`check main.beancount` checks labels in the main ledger and every file it includes. It gives the file, line,
+label and reason for each problem. Unknown labels, repeats, labels in the wrong place and empty or mistyped
+values always fail, even with `--limits`. For example, if you write `anual_fee: 95 USD`, it suggests `annual_fee`.
+
+| Built-in label | Where it goes | Type |
+|---|---|---|
+| `name` | account, commodity | text |
+| `number` | account, transaction | text |
+| `note`, `tax_line` | account | text |
+| `memo` | posting | text |
+| `owner` | account, transaction, posting | text |
+| `ace_id`, `paystub`, `bank_id` | transaction | text |
+| `renews` | account | date |
+| `annual_fee` | account | amount |
+| `business` | transaction, posting | business |
+| `purpose`, `receipt`, `client`, `from` | transaction, posting | text |
+| `added` | transaction, posting | date |
+
+An account's labels go on its `open` entry. A transaction and each of its postings can have their own value
+for the same label. The check leaves labels on other kinds of entry, such as `balance` and `note`, alone.
+
+### Household settings
+
+You can check a ledger without a settings file. To define businesses or add labels, put
+[`household.toml`](examples/household.toml) beside the main ledger. To use a different file, run
+`check main.beancount --settings PATH`.
+
+```toml
+[businesses.music]
+name = "Music"
+owner = "Sam"
+
+[labels.vintage]
+on = ["posting"]
+type = "number"
+```
+
+Give each business a name and an owner. Its key must use lowercase words joined by hyphens, such as
+`music` or `acme-music`. The key `none` is reserved. With the settings above, a posting can say
+`business: "music"` and `vintage: 2030`.
+
+Each household label needs a nonempty `on` list of places (account, commodity, transaction or posting)
+and a `type` from the table below. The example file also defines `line` for postings printed by `paystub`.
+Unknown sections, extra fields and attempts to replace built-in labels fail the check.
+
+| Type | Accepted value |
+|---|---|
+| text | Quoted, nonblank text such as `"Acme"` |
+| date | An unquoted date such as `2031-01-15` |
+| amount | A number with a currency, such as `95 USD` |
+| number | A number such as `2030` |
+| yes/no | `TRUE` or `FALSE` |
+| account | An account opened in the ledger, such as `Expenses:Music` or `"Expenses:Music"` |
+| business | A business key such as `"music"`, or `"none"` even without settings |
 
 ## What's due
 
