@@ -7,8 +7,8 @@
 - Money is `Decimal`. Never do arithmetic on a `float` amount.
 - Reject what you don't understand. An importer that meets an unknown line, or numbers that don't add up, raises an
   error that says what to fix. It never guesses or drops a line.
-- Only `convert-acemoney` and `bank ... --write` write to a ledger. Other tools print entries. `due` writes only its own
-  JSON file. Anything that edits a ledger goes through `ledger_edit`, which leaves other lines alone and undoes a bad write.
+- Only `convert-acemoney`, `bank ... --write` and `paystub ... --write` write to a ledger. Other tools print entries.
+  `due` writes only its own JSON file. Anything that edits a ledger goes through `ledger_edit`, which leaves other lines alone and undoes a bad write.
 - This repo is MIT. Never copy or adapt code from GPL projects, including Beancount and beancount_reds_importers.
   Importing Beancount as a dependency is fine.
 - Every bug fix comes with a test that fails without it.

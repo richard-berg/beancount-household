@@ -4,7 +4,7 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 
 | Command | What it does |
 |---|---|
-| `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub |
+| `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub, or puts it in the ledger |
 | `check main.beancount` | Finds invalid labels, duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
 | `incomplete main.beancount` | Lists entries that still need a category, details or a clear payee |
 | `bank STEP import.toml` | Brings downloaded bank files into a ledger, joins transfers, and proves balances |
@@ -24,6 +24,20 @@ There is also a plugin that gives every posting an `owner`, for mine / hers / jo
 
 Copy `examples/paystubs.toml` next to your ledger and fill in your accounts. A stub that doesn't add up, or has a line
 you haven't mapped, is rejected with a message. The entry is printed, not saved.
+
+To put stubs in your ledger, set `waiting` in `paystubs.toml` and add `--ledger`. It shows what would change; add
+`--write` to do it.
+
+    paystub --config paystubs.toml --ledger main.beancount stubs.pdf
+
+- The deposits a stub explains, up to 6 days either side, become one entry with its pay, taxes and deductions. Each keeps
+  its own bank ID, date and text.
+- If you've already split a stub by hand, it's compared with the stub, gets a `paystub` label, and gains any employer
+  contributions it lacks.
+- Entering a stub twice changes nothing.
+- Each line of the stub is kept in a `line` label. Define that label in `household.toml`, as the example does.
+- A deposit your bank never showed goes under `[[deposit]]`. See [`examples/paystubs.toml`](examples/paystubs.toml).
+- If anything doesn't fit, nothing is changed.
 
 For Gusto, supply each earnings statement as a separate single-page PDF. You can pass several files to one `paystub` command.
 

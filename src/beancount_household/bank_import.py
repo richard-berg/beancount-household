@@ -343,7 +343,7 @@ def plan_transfers(ledger: Ledger, config: Config) -> TransferPlan:
     return plan
 
 
-def _balance_dates(ledger: Ledger) -> dict[str, list[date]]:
+def balance_dates(ledger: Ledger) -> dict[str, list[date]]:
     out = defaultdict(list)
     for e in ledger.entries:
         if isinstance(e, data.Balance):
@@ -351,28 +351,29 @@ def _balance_dates(ledger: Ledger) -> dict[str, list[date]]:
     return out
 
 
-def _open_days(ledger: Ledger) -> dict[str, tuple[date, date]]:
+def open_days(ledger: Ledger) -> dict[str, tuple[date, date]]:
     closed = {e.account: e.date for e in ledger.entries if isinstance(e, data.Close)}
     return {e.account: (e.date, closed.get(e.account, date.max)) for e in ledger.entries if isinstance(e, data.Open)}
 
 
-def entry_date(a: Half, b: Half, balances: dict[str, list[date]], open_days: dict[str, tuple[date, date]]) -> date | None:
-    """The earlier date, unless one account isn't open yet, or it moves money across a bank balance.
+def common_date(parts: list[tuple[str, date]], balances: dict[str, list[date]], opened: dict[str, tuple[date, date]]) -> date | None:
+    """One date for money that several accounts recorded on their own days.
 
-    Then the later one, or None if that has the same problem.
+    The earliest, unless an account isn't open yet, or it moves money across a bank balance. Then the next, or None if
+    every date has a problem.
     """
-    for day in sorted((a.when, b.when)):
-        if any(not open_days[h.account][0] <= day <= open_days[h.account][1] for h in (a, b)):
+    for day in sorted({when for _, when in parts}):
+        if any(not opened[account][0] <= day <= opened[account][1] for account, _ in parts):
             continue
-        if not any(min(day, h.when) < d <= max(day, h.when) for h in (a, b) for d in balances.get(h.account, ())):
+        if not any(min(day, when) < d <= max(day, when) for account, when in parts for d in balances.get(account, ())):
             return day
     return None
 
 
 def apply_transfers(ledger: Ledger, plan: TransferPlan) -> None:
-    balances, open_days = _balance_dates(ledger), _open_days(ledger)
+    balances, opened = balance_dates(ledger), open_days(ledger)
     for sent, got in list(plan.pairs):
-        day = entry_date(sent, got, balances, open_days)
+        day = common_date([(sent.account, sent.when), (got.account, got.when)], balances, opened)
         if day is None:
             plan.pairs.remove((sent, got))
             plan.ask.append(f"{sent.when} {sent.amount} from {sent.account} to {got.account} can't take either date: one crosses a bank balance or a day the account wasn't open")

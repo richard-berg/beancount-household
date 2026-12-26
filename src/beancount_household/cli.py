@@ -6,7 +6,6 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from beancount import loader
 from beancount.core import data
 
 from . import (
@@ -20,6 +19,7 @@ from . import (
     household,
     labels,
     ledger_edit,
+    pay_import,
     paystubs,
     status,
 )
@@ -28,8 +28,10 @@ from . import (
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
-    c = sub.add_parser("paystub", help="print entries for pay stubs")
+    c = sub.add_parser("paystub", help="print entries for pay stubs, or put them in a ledger")
     c.add_argument("--config", required=True, help="see examples/paystubs.toml")
+    c.add_argument("--ledger", help="enter them here, replacing the deposits they explain; see `waiting` in the config")
+    c.add_argument("--write", action="store_true", help="change the ledger; without this, only show what would change")
     c.add_argument("files", nargs="+")
     c = sub.add_parser("check", help="check a ledger for problems Beancount doesn't catch")
     c.add_argument("ledger")
@@ -68,7 +70,16 @@ def main(argv=None):
     problems = []
     limit = 50
     if args.command == "paystub":
-        problems = paystub(args.files, entries.load_config(args.config))
+        if args.write and not args.ledger:
+            ap.error("--write needs --ledger")
+        config = entries.load_config(args.config)
+        if args.ledger:
+            try:
+                problems = pay_import.run(args.files, config, args.ledger, args.write)
+            except (paystubs.StubError, ledger_edit.EditError) as e:
+                problems = [str(e)]
+        else:
+            problems = paystub(args.files, config)
     elif args.command == "check":
         problems, notes, counts, n = checks.run(args.ledger, args.limits, args.settings)
         limit += sum(isinstance(p, labels.LabelProblem) for p in problems)
@@ -102,7 +113,7 @@ def main(argv=None):
 
 
 def incomplete(args):
-    loaded, errors, _ = loader.load_file(args.ledger)
+    loaded, errors, _ = ledger_edit.load(args.ledger)
     if errors:
         return [f"{e.source.get('filename', '?')}:{e.source.get('lineno', '?')}: {e.message}" for e in errors]
     try:
