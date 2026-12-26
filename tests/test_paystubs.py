@@ -285,3 +285,31 @@ def test_gusto_pdf_rejects_multiple_statements(monkeypatch):
     mock_pdfs(monkeypatch, {"combined.pdf": [gusto_page("Jan 15, 2030", 1), gusto_page("Jan 31, 2030", 2)]})
     with pytest.raises(StubError, match=r"combined\.pdf.*Gusto.*separate single-page PDF"):
         read("combined.pdf")
+
+
+class ShiftedTotals(WorkdayPage):
+    """Bold totals end slightly left of the numbers above them."""
+
+    def extract_words(self, **kwargs):
+        words = super().extract_words(**kwargs)
+        shifted = {w["top"] for w in words if w["text"] == "Pre" and w["x0"] == 0}
+        return [{**w, "x1": w["x1"] - 1.6} if w["top"] in shifted else w for w in words]
+
+
+def test_workday_pdf_reads_totals_that_sit_left_of_their_heading(monkeypatch):
+    page = ShiftedTotals(DATES, "Current 200.00 100.00 0.00 0.00 100.00", *EARNINGS, "Regular 1.00 1.00 1.00 200.00 200.00",
+                         "Pre Tax Deductions", "Description a b Amount YTD", "401k a b 100.00 300.00", "Pre Tax Deductions 100.00 300.00",
+                         "x x x x Employer Paid Benefits Taxable Wages", "Payment Information", "****1111 100.00 USD")
+    mock_pdfs(monkeypatch, {"a.pdf": [page]})
+    (stub,) = read("a.pdf")
+    assert stub.current["Pre Tax Deductions"] == {"401k a b": D(100)}
+    assert stub.totals["Pre Tax Deductions"] == D(100)
+    stub.check()
+
+
+def test_earnings_that_are_not_pay(tmp_path):
+    (stub,) = read(payslip(tmp_path / "a.xlsx"))
+    stub.current["Earnings"] = {"Regular": D(980), "Prior Payroll Funds": D(20)}
+    config = CONFIG | {"employer": [CONFIG["employer"][0] | {"earnings": {"Prior Payroll Funds": "Assets:Owed"}}]}
+    got = {a: v for a, v, _ in legs(stub, config)}
+    assert got["Income:Wages"] == D(-980) and got["Assets:Owed"] == D(-20)
