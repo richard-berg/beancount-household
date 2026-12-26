@@ -73,6 +73,36 @@ def test_refuses_logins_in_kept_text_without_showing_them(tmp_path, capsys, old,
     assert all(s not in out for s in (SECRET, "Rex", "97531"))
 
 
+@pytest.mark.parametrize("invalid", ["2030-02-30", "Login: Acme"])
+@pytest.mark.parametrize("force", [False, True])
+def test_invalid_transaction_date_leaves_copy_untouched(tmp_path, capsys, invalid, force):
+    raw = export(tmp_path, EXTRA.replace('Date="2030-01-03"', f'Date="{invalid}"'))
+    copy = tmp_path / "copy.xml.gz"
+    args = ["sanitize-acemoney", str(raw), str(copy)]
+    if force:
+        copy.write_bytes(b"Acme previous copy\r\n")
+        args.append("--force")
+
+    assert cli.main(args) == 1
+    out, err = capsys.readouterr()
+    assert "PROBLEM" in err and "transaction 2" in err and "Date" in err
+    assert invalid not in out + err
+    if force:
+        assert copy.read_bytes() == b"Acme previous copy\r\n"
+    else:
+        assert not copy.exists()
+
+
+def test_invalid_date_in_a_later_collection_is_not_shown(tmp_path):
+    # The sanitizer checks every collection for logins.
+    xml = EXTRA.replace("<TransactionCollection>", "<TransactionCollection/><TransactionCollection>")
+    raw = export(tmp_path, xml.replace('Date="2030-01-03"', 'Date="Login: Acme"'))
+    with pytest.raises(acemoney_sanitize.SanitizeError) as exc:
+        acemoney_sanitize.sanitize(raw)
+    assert "Login: Acme" not in str(exc.value)
+    assert "transaction 2" in str(exc.value) and "Date" in str(exc.value)
+
+
 def test_ordinary_text_is_not_mistaken_for_a_login(tmp_path):
     raw = export(tmp_path, XML.replace('Name="Shop"', 'Name="Secret Garden, pin cushions, hunter22"'))
     acemoney_sanitize.write(raw, tmp_path / "copy.xml")
