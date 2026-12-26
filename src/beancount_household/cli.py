@@ -19,6 +19,7 @@ from . import (
     household,
     labels,
     ledger_edit,
+    loans,
     pay_import,
     paystubs,
     status,
@@ -43,7 +44,7 @@ def main(argv=None):
     c.add_argument("--kind", choices=list(status.KINDS), action="append", help="only these; can be repeated")
     c.add_argument("--since", type=date.fromisoformat, default=date.min, metavar="YYYY-MM-DD")
     c = sub.add_parser("bank", help="bring downloaded bank files into a ledger, one reviewed step at a time")
-    c.add_argument("step", choices=("rows", "transfers", "reconcile"))
+    c.add_argument("step", choices=("rows", "transfers", "loans", "reconcile"))
     c.add_argument("config", help="see examples/import.toml")
     c.add_argument("--write", action="store_true", help="change the ledger; without this, only show what would change")
     c = sub.add_parser("scan", help="look for secrets and source documents in the files git would commit")
@@ -91,7 +92,7 @@ def main(argv=None):
     elif args.command == "bank":
         try:
             questions = bank_import.run(args.step, args.config, args.write)
-        except (bank_import.ImportProblem, bank_files.BankFileError, ledger_edit.EditError, household.SettingsError) as e:
+        except (bank_import.ImportProblem, bank_files.BankFileError, ledger_edit.EditError, household.SettingsError, loans.LoanProblem) as e:
             problems = [str(e)]
         else:
             print(f"{len(questions)} need an answer")

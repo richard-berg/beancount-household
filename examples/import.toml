@@ -19,11 +19,21 @@ files = ["acme-savings*.qfx"]
 balance = 250.00
 balance_date = 2030-03-31
 
+# For a loan, the balances on a statement. What you owe is negative. Checks run at the start of the day, so use the day after
+# the last payment it counts left your bank.
+[[account]]
+account = "Liabilities:Loans:Home"
+balance = -99500.00
+balance_date = 2030-03-02
+
 # Where to put the other side of rows you recognize. The first match wins. Anything else stays uncategorized.
 # An account under `Uncategorized` says what the entry is still waiting for.
 [[place]]
 text = "ACME CORP PAYROLL"
 account = "Income:Uncategorized:Paycheck"
+[[place]]
+text = "ACME MORTGAGE"
+account = "Expenses:Uncategorized:Mortgage"  # the loan's `loan_waiting` account, for `bank loans`
 
 [transfers]
 since = 2030-01-01

@@ -1,8 +1,9 @@
-"""Bring downloaded bank files into a ledger, in three steps you can review and repeat.
+"""Bring downloaded bank files into a ledger, in steps you can review and repeat.
 
 `rows` adds what the ledger doesn't have, and puts the bank's ID on what it does. `transfers` joins the two halves of
-each transfer. `reconcile` adds bank balances, then marks the entries whose numbers are proven. Each step prints what
-it would do, and changes nothing without `--write`. Running a step again adds nothing.
+each transfer. `loans` splits payments on loans that have terms. `reconcile` adds bank balances, then marks the entries
+whose numbers are proven. Each step prints what it would do, and changes nothing without `--write`. Running a step
+again adds nothing.
 
 When a match isn't certain, the step says so and leaves the money visible. It never picks one.
 """
@@ -19,7 +20,7 @@ from typing import Any
 
 from beancount.core import data
 
-from . import bank_files, household, status
+from . import bank_files, household, loans, status
 from .bank_files import Row, Statement
 from .ledger_edit import Ledger, money, quote
 
@@ -484,6 +485,13 @@ def run(step: str, config_file, write: bool) -> list[str]:
         apply_transfers(ledger, transfers)
         questions = transfers.ask
         print(f"{len(transfers.pairs)} transfers joined, {sum((h.amount for _, h in transfers.pairs), D(0))} USD; {len(questions)} to ask about")
+    elif step == "loans":
+        payments = loans.plan_loans(ledger)
+        loans.apply_loans(ledger, payments)
+        questions = payments.ask
+        for note in payments.notes:
+            print(f"note: {note}")
+        print(f"{len(payments.splits)} loan payments split; {len(questions)} to ask about")
     else:
         sources = read_all(config, ledger)
         for note in (n for s in sources for n in s.notes):

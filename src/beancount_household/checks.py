@@ -14,7 +14,7 @@ from pathlib import Path
 
 from beancount.core import data
 
-from . import household, labels, ledger_edit, status
+from . import household, labels, ledger_edit, loans, status
 
 IDS = ("ace_id", "paystub", "bank_id")  # each value may appear once. On a posting, a bank_id is only compared within its account
 OPTIONAL = ("guessed_categories", "missing_parts", "waiting_for_details")  # shown when there are any; fail only if a limit is set
@@ -32,6 +32,10 @@ def ledger_problems(entries, settings=None):
     settings = settings or household.Household({}, household.BUILTIN_LABELS)
     proof = status.Proof(entries, settings)
     errors: list[str] = []
+    try:
+        loans.read_loans(entries)
+    except loans.LoanProblem as problem:
+        errors.append(str(problem))
     counts: collections.Counter[str] = collections.Counter()
     seen: dict[str, set] = collections.defaultdict(set)
     closed = {e.account for e in entries if isinstance(e, data.Close)}
