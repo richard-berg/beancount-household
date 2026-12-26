@@ -50,11 +50,16 @@ def sanitize(path):
     original = acemoney.parse(path)
     dropped: collections.Counter[str] = collections.Counter()
     copy = _copy(original, ((), KEEP), dropped)
-    if problems := list(_leaks(copy)):
-        raise SanitizeError("\n".join(problems))
-    xml = ET.tostring(copy, encoding="windows-1252", xml_declaration=True)
-    if _rows(acemoney.parse(xml)) != _rows(original):
-        raise SanitizeError("the copy doesn't convert to the same data as the export; nothing was written")
+    try:
+        # _leaks includes transaction dates in its diagnostics.
+        acemoney.validate_transaction_dates(copy)
+        if problems := list(_leaks(copy)):
+            raise SanitizeError("\n".join(problems))
+        xml = ET.tostring(copy, encoding="windows-1252", xml_declaration=True)
+        if _rows(acemoney.parse(xml)) != _rows(original):
+            raise SanitizeError("the copy doesn't convert to the same data as the export; nothing was written")
+    except acemoney.TransactionDateError as exc:
+        raise SanitizeError(str(exc)) from None
     return xml, dropped
 
 

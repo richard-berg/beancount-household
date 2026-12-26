@@ -23,6 +23,7 @@ import re
 import sqlite3
 import tomllib
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from datetime import date, timedelta
 from decimal import MAX_PREC, InvalidOperation, getcontext, localcontext
 from decimal import Decimal as D
@@ -96,8 +97,26 @@ def parse(source, *, logins=True):
     return ET.fromstring(s)
 
 
+class TransactionDateError(ValueError):
+    """Identify the transaction without quoting its untrusted Date value."""
+
+
+def validate_transaction_dates(root):
+    for position, txn in enumerate(root.iterfind("TransactionCollection/*"), start=1):
+        raw = txn.get("Date", "")
+        # Round-trip because fromisoformat also accepts compact dates and ISO week dates.
+        with suppress(ValueError):
+            if date.fromisoformat(raw).isoformat() == raw:
+                continue
+        identifier = txn.find("TransactionID")
+        tid = identifier.get("ID", "") if identifier is not None else ""
+        where = tid if re.fullmatch(r"[0-9]+", tid) else f"at position {position} in TransactionCollection"
+        raise TransactionDateError(f"transaction {where}: invalid Date, expected a calendar date in YYYY-MM-DD format")
+
+
 def to_sqlite(root, path=":memory:"):
     """Load the export into SQLite. A file on disk is handy for ad hoc queries."""
+    validate_transaction_dates(root)
     db = sqlite3.connect(path)
     db.executescript(SCHEMA)
 
