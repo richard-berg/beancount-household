@@ -7,6 +7,7 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 | `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub, or puts it in the ledger |
 | `check main.beancount` | Finds invalid labels, duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
 | `incomplete main.beancount` | Lists entries that still need a category, details or a clear payee |
+| `business add` | Adds a business purchase to the ledger when it happens, with its purpose |
 | `business report YEAR` | Shows income, expenses, profit and missing details for each business |
 | `bank STEP import.toml` | Brings downloaded bank files into a ledger, joins transfers, and proves balances |
 | `due` | Shows what needs doing next, from one dated list of money owed, credits, offers and deadlines |
@@ -143,8 +144,24 @@ Unknown sections, extra fields and attempts to replace built-in labels fail the 
 
 ## Business costs
 
-`business report` adds up a year for each business in [household.toml](examples/household.toml), from labels on ordinary
-entries. It only reads the ledger. Try it on the example:
+List each business in [household.toml](examples/household.toml). A purchase is an ordinary entry with labels.
+
+### Enter a purchase
+
+    uv run beancount-household business add 2030-05-20 25 "Acme Parking" --from Liabilities:Cards:Example5 \
+      --category Expenses:Parking --business music --purpose "Parking for a rehearsal"
+
+Leave everything out and it asks for each part. Add `--receipt "email 2030-05-20"` to say where the receipt is.
+
+- The entry goes in its year's file, such as `history/2030.beancount`, in date order. Every other line stays as it was. If the
+  ledger would have errors, the file is put back.
+- It's marked `!` until the bank's record arrives. `bank rows` then puts the bank's ID on it, if the amount is the same and the
+  dates are up to 6 days apart, and keeps the labels. Otherwise the purchase would be in the ledger twice.
+- It prints a note if the ledger already has a similar payment, in case the bank's record came first.
+
+### Report a year
+
+`business report` adds up a year for each business. It only reads the ledger. Try it on the example:
 
     uv run beancount-household business report 2030 --ledger examples/main.beancount
 
