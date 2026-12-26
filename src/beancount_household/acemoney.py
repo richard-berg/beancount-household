@@ -17,6 +17,7 @@ parsing and never reach the database or the ledger.
 """
 
 import collections
+import gzip
 import os
 import re
 import sqlite3
@@ -76,9 +77,19 @@ def load_config(path=None):
 
 
 def read_xml(path):
-    s = Path(path).read_bytes().decode("cp1252", "replace")
+    """Read an export, or a copy from `sanitize-acemoney`, without its online banking logins."""
+    return parse(path, logins=False)
+
+
+def parse(source, *, logins=True):
+    """Parse a file, or the bytes of one. Only the sanitizer needs the logins, to look for them elsewhere."""
+    raw = source if isinstance(source, bytes) else Path(source).read_bytes()
+    if raw.startswith(b"\x1f\x8b"):
+        raw = gzip.decompress(raw)
+    s = raw.decode("cp1252", "replace")
     s = re.sub(r"^<\?xml[^>]*\?>", "", s)
-    s = re.sub(r'\s(?:UserID|Password)="[^"]*"', "", s)
+    if not logins:
+        s = re.sub(r'\s(?:UserID|Password)="[^"]*"', "", s)
     s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
     s = re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)", "&amp;", s)
     s = re.sub(r"\s52Week(Low|High)=", r" W52\1=", s)  # attribute names can't start with a digit

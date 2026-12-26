@@ -10,6 +10,7 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 | `scan` | Finds secrets and source documents in the files git would commit |
 | `convert-acemoney EXPORT.xml FOLDER` | Turns an AceMoney XML export into a ledger, then compares balances, share counts and category totals |
 | `verify-acemoney EXPORT.xml main.beancount` | Repeats that comparison without writing |
+| `sanitize-acemoney EXPORT.xml COPY.xml.gz` | Copies the export without its online banking logins, so you can keep it |
 
 Run them as `uv run beancount-household COMMAND`. Add `--help` for options.
 
@@ -149,7 +150,10 @@ Create a folder with this `main.beancount`:
 Then export your file from AceMoney as XML and run `convert-acemoney`. If it reports an unknown account group, see
 `examples/acemoney.toml`. Limits: US dollars only, and tax lots, cost basis and capital gains are not converted.
 
-The export contains your online banking passwords. The converter ignores them, but delete the export when you're done.
+The export holds your online banking user names and passwords. To keep a copy, run `sanitize-acemoney`, then delete the
+export. The copy has only the fields the converter reads, and the other two commands accept it in place of the export.
+It refuses to write if a comment, payee or other kept text repeats a password or looks like a login, and says where. The
+copy still has account numbers and every transaction, so keep it private.
 
 ## Development
 
