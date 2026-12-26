@@ -175,6 +175,41 @@ def test_workday_pdf_rejects_unbalanced_summary(monkeypatch, deductions):
         read("unbalanced.pdf")
 
 
+@pytest.mark.parametrize("deductions, missing", [
+    ("0.00 100.00 0.00", "Employee Taxes"),
+    ("0.00 0.00 100.00", "Post Tax Deductions"),
+])
+def test_workday_pdf_rejects_misclassified_withholding(monkeypatch, deductions, missing):
+    mock_pdfs(monkeypatch, {"mixed.pdf": [
+        WorkdayPage(DATES, ZERO_CURRENT),
+        WorkdayPage("01/15/2030 01/30/2030 01/31/2030", f"Current 1,000.00 {deductions} 900.00",
+                    "Pre Tax Deductions", "Description Amount YTD", "401k 100.00 300.00", "Total: 100.00 300.00"),
+    ]})
+    with pytest.raises(StubError, match=rf"mixed\.pdf p2.*{missing}") as error:
+        read("mixed.pdf")[1].check()
+    assert "Pre Tax Deductions" in str(error.value)
+
+
+def workday_withholding_page(deductions, post_total="25.00"):
+    return WorkdayPage(DATES, f"Current 1,000.00 {deductions} 675.00",
+                       "Pre Tax Deductions", "Description Amount YTD", "401k 100.00 300.00",
+                       "Employee Taxes", "Description Amount YTD", "Federal 150.00 450.00", "State 50.00 150.00",
+                       "Post Tax Deductions", "Description Amount YTD", "Plan 25.00 75.00", f"Total: {post_total} 75.00")
+
+
+def test_workday_pdf_checks_current_rows_even_with_table_totals(monkeypatch):
+    mock_pdfs(monkeypatch, {
+        "valid.pdf": [workday_withholding_page("100.00 200.00 25.00")],
+        "swapped.pdf": [workday_withholding_page("100.00 25.00 200.00")],
+        "total.pdf": [workday_withholding_page("100.00 200.00 25.00", post_total="20.00")],
+    })
+    read("valid.pdf")[0].check()
+    with pytest.raises(StubError, match=r"swapped\.pdf p1.*Post Tax Deductions"):
+        read("swapped.pdf")[0].check()
+    with pytest.raises(StubError, match=r"total\.pdf p1.*Post Tax Deductions"):
+        read("total.pdf")[0].check()
+
+
 def test_workday_pdf_checks_later_summary_before_details(monkeypatch):
     page = WorkdayPage(DATES, ZERO_CURRENT, "Current 0.00 100.00 0.00 0.00 0.00")
     mock_pdfs(monkeypatch, {"unbalanced.pdf": [page]})
