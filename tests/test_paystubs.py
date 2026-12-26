@@ -1,6 +1,7 @@
 """All data here is made up."""
 
 from contextlib import nullcontext
+from datetime import date
 from decimal import Decimal as D
 from types import SimpleNamespace
 
@@ -69,9 +70,9 @@ ZERO_CURRENT = "Current 0.00 0.00 0.00 0.00 0.00"
 EARNINGS = ("Earnings", "Description Units Hours Rate Amount YTD")
 
 
-class WorkdayPage:
+class PdfPage:
     def __init__(self, *rows):
-        self.rows = ("Acme", "Pay Period Begin Pay Period End Check Date", "Post Tax Deductions", *rows)
+        self.rows = rows
 
     def extract_text(self):
         return "\n".join(self.rows)
@@ -81,7 +82,12 @@ class WorkdayPage:
                 for i, row in enumerate(self.rows) for j, word in enumerate(row.split())]
 
 
-def workday_pdfs(monkeypatch, files):
+class WorkdayPage(PdfPage):
+    def __init__(self, *rows):
+        super().__init__("Acme", "Pay Period Begin Pay Period End Check Date", "Post Tax Deductions", *rows)
+
+
+def mock_pdfs(monkeypatch, files):
     def open_pdf(path):
         return nullcontext(SimpleNamespace(pages=files[path]))
 
@@ -89,7 +95,7 @@ def workday_pdfs(monkeypatch, files):
 
 
 def test_workday_pdf_requires_dates(monkeypatch):
-    workday_pdfs(monkeypatch, {"undated.pdf": [WorkdayPage(ZERO_CURRENT)]})
+    mock_pdfs(monkeypatch, {"undated.pdf": [WorkdayPage(ZERO_CURRENT)]})
     with pytest.raises(StubError, match=r"undated\.pdf.*date"):
         read("undated.pdf")
 
@@ -104,7 +110,7 @@ def test_workday_pdf_requires_dates(monkeypatch):
     "Current 0.00 0.00 0.00 0.00 .",
 ])
 def test_workday_pdf_requires_current_for_each_paycheck(monkeypatch, summary):
-    workday_pdfs(monkeypatch, {"partial.pdf": [
+    mock_pdfs(monkeypatch, {"partial.pdf": [
         WorkdayPage(DATES, ZERO_CURRENT),
         WorkdayPage("01/15/2030 01/30/2030 01/31/2030"),
         WorkdayPage(summary),
@@ -116,7 +122,7 @@ def test_workday_pdf_requires_current_for_each_paycheck(monkeypatch, summary):
 def test_workday_pdf_current_after_detail_table(monkeypatch):
     page = WorkdayPage(DATES, "Earnings", "Description Amount YTD", "Current 10.00 10.00",
                        "Payment Information", "****1111 10.00 USD", "Current 10.00 0.00 0.00 0.00 10.00")
-    workday_pdfs(monkeypatch, {"balanced.pdf": [page]})
+    mock_pdfs(monkeypatch, {"balanced.pdf": [page]})
     (stub,) = read("balanced.pdf")
     assert stub.current["Earnings"] == {"Current": D("10.00")}
     assert "Income:Wages  -10.00 USD" in entry(stub, CONFIG)
@@ -124,14 +130,14 @@ def test_workday_pdf_current_after_detail_table(monkeypatch):
 
 def test_workday_pdf_earnings_cannot_replace_summary(monkeypatch):
     page = WorkdayPage(DATES, "Earnings", "Description Units Hours Rate Amount YTD", ZERO_CURRENT)
-    workday_pdfs(monkeypatch, {"missing.pdf": [page]})
+    mock_pdfs(monkeypatch, {"missing.pdf": [page]})
     with pytest.raises(StubError, match=r"missing\.pdf p1.*Current"):
         read("missing.pdf")
 
 
 def test_workday_pdf_detail_row_does_not_end_the_table(monkeypatch):
     page = WorkdayPage(DATES, *EARNINGS, "Absences 1.00 1.00 10.00 10.00 10.00", ZERO_CURRENT)
-    workday_pdfs(monkeypatch, {"missing.pdf": [page]})
+    mock_pdfs(monkeypatch, {"missing.pdf": [page]})
     with pytest.raises(StubError, match=r"missing\.pdf p1.*missing Workday Current"):
         read("missing.pdf")
 
@@ -141,19 +147,19 @@ def test_workday_pdf_detail_row_does_not_end_the_table(monkeypatch):
     [WorkdayPage(DATES, "Current 10.00 0.00 0.00 0.00 10.00"), WorkdayPage(ZERO_CURRENT)],
 ])
 def test_workday_pdf_rejects_conflicting_summaries(monkeypatch, pages):
-    workday_pdfs(monkeypatch, {"conflict.pdf": pages})
+    mock_pdfs(monkeypatch, {"conflict.pdf": pages})
     with pytest.raises(StubError, match=r"conflict\.pdf p1.*two different"):
         read("conflict.pdf")
 
 
 def test_workday_pdf_accepts_a_repeated_summary(monkeypatch):
-    workday_pdfs(monkeypatch, {"zero.pdf": [WorkdayPage(DATES, ZERO_CURRENT), WorkdayPage(ZERO_CURRENT)]})
+    mock_pdfs(monkeypatch, {"zero.pdf": [WorkdayPage(DATES, ZERO_CURRENT), WorkdayPage(ZERO_CURRENT)]})
     (stub,) = read("zero.pdf")
     assert stub.gross == stub.net == D("0.00")
 
 
 def test_workday_pdf_totals_heading_ends_a_table_from_the_page_before(monkeypatch):
-    workday_pdfs(monkeypatch, {"zero.pdf": [
+    mock_pdfs(monkeypatch, {"zero.pdf": [
         WorkdayPage(DATES, "Earnings", "Description Amount YTD", "Total: 0.00 0.00"),
         WorkdayPage("Current and YTD Totals", ZERO_CURRENT),
     ]})
@@ -164,22 +170,55 @@ def test_workday_pdf_totals_heading_ends_a_table_from_the_page_before(monkeypatc
 
 @pytest.mark.parametrize("deductions", ["100.00 0.00 0.00", "0.00 100.00 0.00", "0.00 0.00 100.00"])
 def test_workday_pdf_rejects_unbalanced_summary(monkeypatch, deductions):
-    workday_pdfs(monkeypatch, {"unbalanced.pdf": [WorkdayPage(DATES, f"Current 0.00 {deductions} 0.00")]})
+    mock_pdfs(monkeypatch, {"unbalanced.pdf": [WorkdayPage(DATES, f"Current 0.00 {deductions} 0.00")]})
     with pytest.raises(StubError, match=r"unbalanced\.pdf p1.*Current.*net"):
         read("unbalanced.pdf")
 
 
 def test_workday_pdf_checks_later_summary_before_details(monkeypatch):
     page = WorkdayPage(DATES, ZERO_CURRENT, "Current 0.00 100.00 0.00 0.00 0.00")
-    workday_pdfs(monkeypatch, {"unbalanced.pdf": [page]})
+    mock_pdfs(monkeypatch, {"unbalanced.pdf": [page]})
     with pytest.raises(StubError, match=r"unbalanced\.pdf p1.*Current.*net"):
         read("unbalanced.pdf")
 
 
 def test_workday_pdf_accepts_explicit_zero_on_continuation(monkeypatch):
-    workday_pdfs(monkeypatch, {"zero.pdf": [WorkdayPage(DATES, "Current and YTD Totals"), WorkdayPage(ZERO_CURRENT)]})
+    mock_pdfs(monkeypatch, {"zero.pdf": [WorkdayPage(DATES, "Current and YTD Totals"), WorkdayPage(ZERO_CURRENT)]})
     (stub,) = read("zero.pdf")
     assert stub.page == 1
     assert stub.gross == stub.net == D("0.00")
     stub.check()
     assert "Income:Wages  0.00 USD" in entry(stub, CONFIG)
+
+
+def gusto_page(pay_day, paycheck_number):
+    def row(label, amount):
+        current = D(amount)
+        return f"{label} ${current:,.2f} ${current * paycheck_number:,.2f}"
+
+    return PdfPage(
+        "Acme Earnings Statement", f"Pay Day: {pay_day}", "Direct Deposit (. . . 1111): $700.00",
+        "Employee Gross Earnings", row("Regular", 1000), row("Totals", 1000),
+        "Employee Taxes Withheld", row("Federal Withholding", 200),
+        "Employee Deductions", row("401k", 100),
+        "Summary", row("Gross Earnings", 1000), row("Taxes", 200),
+        row("Pre-Tax Deductions/Contributions", 100), row("Post-Tax Deductions/Contributions", 0),
+        row("Net Pay", 700),
+    )
+
+
+def test_gusto_pdf_reconciles_single_statement(monkeypatch):
+    mock_pdfs(monkeypatch, {"single.pdf": [gusto_page("Jan 31, 2030", 2)]})
+    (stub,) = read("single.pdf")
+    assert stub.kind == "gusto" and stub.check_date == date(2030, 1, 31)
+    assert stub.gross == D("1000.00") and stub.net == D("700.00")
+    assert stub.current["Earnings"] == {"Regular": D("1000.00")}
+    assert stub.ytd["Earnings"] == {"Regular": D("2000.00")}
+    assert stub.deposits == [("1111", D("700.00"))]
+    stub.check()
+
+
+def test_gusto_pdf_rejects_multiple_statements(monkeypatch):
+    mock_pdfs(monkeypatch, {"combined.pdf": [gusto_page("Jan 15, 2030", 1), gusto_page("Jan 31, 2030", 2)]})
+    with pytest.raises(StubError, match=r"combined\.pdf.*Gusto.*separate single-page PDF"):
+        read("combined.pdf")

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from test_acemoney import XML
-from test_paystubs import DATES, EARNINGS, ZERO_CURRENT, WorkdayPage, payslip, workday_pdfs
+from test_paystubs import DATES, EARNINGS, ZERO_CURRENT, WorkdayPage, gusto_page, mock_pdfs, payslip
 
 from beancount_household import cli
 
@@ -107,7 +107,7 @@ def test_check_rejects_invalid_limit(tmp_path, capsys, value):
 ], ids=["undated", "missing", "only-in-earnings", "malformed-deduction", "malformed-gross", "unbalanced"])
 def test_paystub_rejects_incomplete_workday_pdf_and_prints_only_valid_file(monkeypatch, capsys, bad_page, problem):
     config = Path(__file__).parent.parent / "examples" / "paystubs.toml"
-    workday_pdfs(monkeypatch, {
+    mock_pdfs(monkeypatch, {
         "bad.pdf": [bad_page],
         "good.pdf": [WorkdayPage(DATES, "Current 1,000.00 100.00 0.00 0.00 900.00",
                                  "Earnings", "Description Amount YTD", "Current 1,000.00 1,000.00",
@@ -124,3 +124,23 @@ def test_paystub_rejects_incomplete_workday_pdf_and_prints_only_valid_file(monke
     assert "Income:Wages:Gross-Pay  -1000.00 USD" in got.out
     assert "Assets:Investments:401k  100.00 USD" in got.out
     assert "Assets:Bank:Checking  900.00 USD" in got.out
+
+
+def test_paystub_rejects_combined_gusto_pdf_and_prints_only_valid_file(monkeypatch, capsys):
+    config = Path(__file__).parent.parent / "examples" / "paystubs.toml"
+    mock_pdfs(monkeypatch, {
+        "combined.pdf": [gusto_page("Jan 15, 2030", 1), gusto_page("Jan 31, 2030", 2)],
+        "single.pdf": [gusto_page("Feb 15, 2030", 3)],
+    })
+    status = cli.main(["paystub", "--config", str(config), "combined.pdf", "single.pdf"])
+    got = capsys.readouterr()
+    assert status == 1
+    assert "PROBLEM combined.pdf" in got.err and "separate single-page PDF" in got.err
+    assert got.out.count("Paycheck") == 1
+    assert "combined.pdf" not in got.out and "2030-01" not in got.out
+    assert '2030-02-15 * "Acme" "Paycheck 2030-02-15"' in got.out
+    assert 'paystub: "single.pdf p1"' in got.out
+    assert "Assets:Bank:Checking  700.00 USD" in got.out
+    assert "Income:Wages:Gross-Pay  -1000.00 USD" in got.out
+    assert "Expenses:Taxes:Federal  200.00 USD" in got.out
+    assert "Assets:Investments:401k  100.00 USD" in got.out
