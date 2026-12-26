@@ -1,7 +1,8 @@
 """Copy an AceMoney XML export without its online banking logins, so it can be kept.
 
-Only the fields that the converter reads are copied. Everything else is left out, whatever it is called, so a
-credential in a field nobody has heard of is left out too. Account numbers, payees and comments stay: the copy is
+Only the fields that the converter reads are copied, plus share prices and commissions, which can't be had again once
+AceMoney is gone. Everything else is left out, whatever it is called, so a credential in a field nobody has heard of is
+left out too. Account numbers, payees and comments stay: the copy is
 still private.
 """
 
@@ -21,7 +22,10 @@ KEEP: dict = {
     "AccountGroupCollection": ((), {"*": (("Name",), {"AccountGroupID": ID})}),
     "CategoryCollection": ((), {"*": (("Name",), {"CategoryID": ID})}),
     "PayeeCollection": ((), {"*": (("Name",), {"PayeeID": ID})}),
-    "InvestmentCollection": ((), {"*": (("Name", "Symbol"), {"InvestmentID": ID})}),
+    "InvestmentCollection": ((), {"*": (("Name", "Symbol"), {
+        "InvestmentID": ID,
+        "PriceList": ((), {"InvestmentPrice": (("Date", "Price"), {})}),
+    })}),
     "ImportRuleCollection": ((), {"*": (("SearchString", "Payee", "Category"), {})}),
     "TransactionCollection": ((), {"*": (("Date", "Amount", "TransferAmount", "Comment", "Number"), {
         "TransactionID": ID,
@@ -31,7 +35,7 @@ KEEP: dict = {
         "PayeeID": ID,
         "CategoryID": ID,
         "SplitList": ((), {"SplitItem": (("Amount", "TransferAmount", "Comment"), {"CategoryID": ID, "AccountID": ID, "TransactionState": STATE})}),
-        "InvestmentTransaction": (("Count", "Dividend"), {"InvestmentTransactionType": (("Type",), {}), "InvestmentID": ID}),
+        "InvestmentTransaction": (("Count", "Dividend", "Price", "Commission"), {"InvestmentTransactionType": (("Type",), {}), "InvestmentID": ID}),
     })}),
 }
 SECRET_FIELD = re.compile(r"(?i)pass|pwd|pin$|secret|answer")

@@ -40,6 +40,16 @@ def test_copy_is_repeatable_and_has_nothing_left_to_remove(tmp_path):
     assert one.read_bytes() == two.read_bytes()
 
 
+def test_keeps_prices_and_commissions(tmp_path):
+    raw = export(tmp_path, EXTRA.replace('<InvestmentID ID="1"/></I>',
+        '<InvestmentID ID="1"/><PriceList><InvestmentPrice Date="2030-01-05" Price="19.5" 52WeekLow="1"/></PriceList></I>')
+        .replace('Count="2.5"', 'Count="2.5" Price="19.6" Commission="1"'))
+    acemoney_sanitize.write(raw, tmp_path / "copy.xml")
+    root = acemoney.read_xml(tmp_path / "copy.xml")
+    assert root.find(".//InvestmentPrice").attrib == {"Date": "2030-01-05", "Price": "19.5"}
+    assert root.find(".//InvestmentTransaction").attrib == {"Count": "2.5", "Price": "19.6", "Commission": "1"}
+
+
 def test_unusual_characters_survive(tmp_path):
     raw = export(tmp_path, XML.replace('Name="Shop"', 'Name="Café – “A &amp; B” &lt;1&gt; &#10; &#9731;"'))
     copy = tmp_path / "copy.xml"
