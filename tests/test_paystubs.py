@@ -226,18 +226,22 @@ def test_workday_pdf_accepts_explicit_zero_on_continuation(monkeypatch):
     assert "Income:Wages  0.00 USD" in entry(stub, CONFIG)
 
 
-def gusto_page(pay_day, paycheck_number):
+def gusto_page(pay_day, paycheck_number, *, tax_total=None, deduction_total=None, summary_withholding=(200, 100, 0)):
     def row(label, amount):
         current = D(amount)
         return f"{label} ${current:,.2f} ${current * paycheck_number:,.2f}"
 
+    def total(amount):
+        return () if amount is None else (row("Totals", amount),)
+
+    taxes, pre_tax, post_tax = summary_withholding
     return PdfPage(
         "Acme Earnings Statement", f"Pay Day: {pay_day}", "Direct Deposit (. . . 1111): $700.00",
         "Employee Gross Earnings", row("Regular", 1000), row("Totals", 1000),
-        "Employee Taxes Withheld", row("Federal Withholding", 200),
-        "Employee Deductions", row("401k", 100),
-        "Summary", row("Gross Earnings", 1000), row("Taxes", 200),
-        row("Pre-Tax Deductions/Contributions", 100), row("Post-Tax Deductions/Contributions", 0),
+        "Employee Taxes Withheld", row("Federal Withholding", 200), *total(tax_total),
+        "Employee Deductions", row("401k", 100), *total(deduction_total),
+        "Summary", row("Gross Earnings", 1000), row("Taxes", taxes),
+        row("Pre-Tax Deductions/Contributions", pre_tax), row("Post-Tax Deductions/Contributions", post_tax),
         row("Net Pay", 700),
     )
 
@@ -251,6 +255,30 @@ def test_gusto_pdf_reconciles_single_statement(monkeypatch):
     assert stub.ytd["Earnings"] == {"Regular": D("2000.00")}
     assert stub.deposits == [("1111", D("700.00"))]
     stub.check()
+
+
+@pytest.mark.parametrize("tax_total, deduction_total, problem", [
+    (199, 100, "Employee Taxes: rows 200.00 != stated 199.00"),
+    (200, 99, "Pre Tax Deductions: rows 100.00 != stated 99.00"),
+])
+def test_gusto_pdf_rejects_conflicting_detail_total(monkeypatch, tax_total, deduction_total, problem):
+    page = gusto_page("Jan 31, 2030", 2, tax_total=tax_total, deduction_total=deduction_total)
+    mock_pdfs(monkeypatch, {"conflict.pdf": [page]})
+    (stub,) = read("conflict.pdf")
+    with pytest.raises(StubError, match=r"conflict\.pdf p1") as error:
+        stub.check()
+    assert problem in str(error.value)
+
+
+def test_gusto_pdf_checks_summary_even_with_matching_detail_totals(monkeypatch):
+    mock_pdfs(monkeypatch, {
+        "valid.pdf": [gusto_page("Jan 31, 2030", 2, tax_total=200, deduction_total=100, summary_withholding=(200, 75, 25))],
+        "swapped.pdf": [gusto_page("Jan 31, 2030", 2, tax_total=200, deduction_total=100, summary_withholding=(100, 175, 25))],
+    })
+    read("valid.pdf")[0].check()
+    with pytest.raises(StubError, match=r"swapped\.pdf p1.*Employee Taxes.*Gusto summary") as error:
+        read("swapped.pdf")[0].check()
+    assert "Pre Tax Deductions" in str(error.value)
 
 
 def test_gusto_pdf_rejects_multiple_statements(monkeypatch):
