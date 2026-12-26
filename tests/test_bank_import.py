@@ -383,6 +383,27 @@ def test_reconcile_marks_only_what_is_proven(home):
     assert not checks.ledger_problems(home.entries_all(), household.load(home.root / "main.beancount"))[1]["reconciled_without_proof"]
 
 
+def test_an_estimate_is_never_reconciled(home, capsys):
+    entry = """\
+2030-02-{day} {flag} "Bus" ""{label}
+  Assets:Bank:Checking  -5 USD
+  Expenses:Food  5 USD
+"""
+    home.ledger(entry.format(day="01", flag="!", label='\n  estimated: "spread evenly"') + "\n" + entry.format(day="02", flag="!", label=""))
+    home.file("checking.qfx", qfx([], "-10.00"))
+    home.config(CHECKING)
+    home.run("reconcile")
+    assert [e.flag for e in home.entries()] == ["!", "*"]  # the account adds up, but only one of these is a record
+    assert "an estimate, not a record" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ace_id", ["", '  ace_id: "9"\n'])
+def test_check_finds_an_estimate_marked_reconciled(home, capsys, ace_id):
+    home.ledger(f'2030-02-01 * "Bus" ""\n  estimated: "spread evenly"\n{ace_id}  Expenses:Food  5 USD\n  Equity:Opening\n')
+    cli.main(["check", str(home.root / "main.beancount")])
+    assert capsys.readouterr().err.count("reconciled_without_proof: 1, up from 0") == 1
+
+
 def test_reconcile_stops_when_a_bank_disagrees_by_a_cent(home):
     home.file("checking.qfx", qfx([("20300212", "-50.00", "c1", "SHOP")], "-50.01"))
     home.config(CHECKING)

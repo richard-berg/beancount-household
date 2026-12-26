@@ -55,6 +55,7 @@ BUILTIN_LABELS = {
     "bank_date": Label(("posting",), "date"),
     "bank_text": Label(("posting",), "text"),
     "accepted": Label(("transaction",), "text"),
+    "estimated": Label(("transaction",), "text"),
     "renews": Label(("account",), "date"),
     "annual_fee": Label(("account",), "amount"),
     "tax_line": Label(("account",), "text"),

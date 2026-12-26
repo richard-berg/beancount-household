@@ -61,7 +61,7 @@ values always fail, even with `--limits`. For example, if you write `anual_fee: 
 | `note`, `tax_line` | account | text |
 | `memo` | posting | text |
 | `owner` | account, transaction, posting | text |
-| `paystub`, `accepted` | transaction | text |
+| `paystub`, `accepted`, `estimated` | transaction | text |
 | `ace_id`, `bank_id` | transaction, posting | text |
 | `bank_text` | posting | text |
 | `bank_date` | posting | date |
@@ -86,6 +86,9 @@ get statements in `household.toml`:
 
 It then fails on any `*` entry whose proof is missing, as `reconciled_without_proof`. Entries reconciled in AceMoney aren't
 tested again.
+
+If you had to work out an amount or date because no record exists, add `estimated: "how"` to the entry. It stays `!` even
+when the account adds up.
 
 **Complete** means nothing is left to say about it. This is worked out each time, never stored. `incomplete` lists entries
 that are:
