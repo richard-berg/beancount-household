@@ -1,5 +1,6 @@
 """All data here is made up."""
 
+import re
 from decimal import Decimal, getcontext, localcontext
 from pathlib import Path
 
@@ -55,6 +56,58 @@ def test_round_trip(tmp_path):
     assert "Liabilities:Cards:Card-and-Co  30.00 USD" in text  # split leg that is a transfer
     assert "Expenses:Food  20.50 USD" in text and "Import-Discrepancy" not in text
     assert "2031-02-03 close Assets:Investments:Broker:ACM" in text
+
+
+def investment_xml(kind, count):
+    return f'''<InvestmentTransaction Count="{count}"><InvestmentTransactionType Type="{kind}"/>
+<InvestmentID ID="1"/></InvestmentTransaction>'''
+
+
+@pytest.mark.parametrize("kind, count, posting", [
+    (2, 1, "Assets:Investments:Broker:ACM  -1.00 ACM @@ 10.00 USD"),
+    (3, 0, "Income:Investment-Income:Dividends  -10.00 USD"),
+    (7, 0, "Income:Investment-Income:Short-Gains  -10.00 USD"),
+    (8, 0, "Income:Investment-Income:Long-Gains  -10.00 USD"),
+])
+def test_sale_and_investment_income(tmp_path, kind, count, posting):
+    xml = XML_TEMPLATE.format(initial="0", transactions=f'''
+<T Date="2030-01-02" Amount="10"><TransactionID ID="1"/><TransactionType Type="1"/><AccountID ID="3"/>
+{investment_xml(kind, count)}</T>''')
+    db, main = convert(tmp_path, xml, expected=1)
+    assert posting in (tmp_path / "history" / "2030.beancount").read_text()
+    assert acemoney.verify(db, main)[0] == []
+
+
+@pytest.mark.parametrize("kind, investment, comment, category", [
+    (99, "", "", "transaction"),
+    (99, investment_xml(6, 1), "Acme", "transaction"),
+    (2, investment_xml(99, 1), "Acme", "investment"),
+    (2, investment_xml(99, 1), "", "investment"),
+], ids=["ordinary", "investment-parent", "with-comment", "without-comment"])
+def test_unsupported_type_changes_no_file(tmp_path, kind, investment, comment, category):
+    xml = XML_TEMPLATE.format(initial="0", transactions=f'''
+<T Date="2030-01-02" Amount="10"><TransactionID ID="1"/><TransactionType Type="1"/><AccountID ID="1"/></T>
+<T Date="2031-01-02" Amount="0" Comment="{comment}"><TransactionID ID="42"/><TransactionType Type="{kind}"/>
+<AccountID ID="3"/>{investment}</T>''')
+    out = tmp_path / "ledger"
+    (out / "history").mkdir(parents=True)
+    for name in ("accounts.beancount", "commodities.beancount", "acemoney-rules.tsv", "history/2030.beancount"):
+        (out / name).write_bytes(b"; Acme manual edits\r\n")
+
+    def snapshot():
+        return {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    with pytest.raises(ValueError) as exc:
+        db = load(tmp_path, xml)
+        acemoney.write(db, out)
+    assert snapshot() == before
+    message = str(exc.value).lower()
+    assert "transaction" in message
+    assert "type" in message
+    assert category in message
+    assert re.search(r"\b42\b", message)
+    assert re.search(r"\b99\b", message)
 
 
 def test_verify_notices_changes(tmp_path):

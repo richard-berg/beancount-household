@@ -237,7 +237,11 @@ def entries(db, names):
     splits = collections.defaultdict(list)
     for r in db.execute("select txn, amt, tamt, cat, acct, state, comment from split order by txn, n"):
         splits[r[0]].append(r[1:])
-    trades = {r[0]: r[1:] for r in db.execute("select * from itx")}
+    trades = {}
+    for tid, kind, inv, div, count in db.execute("select txn, type, inv, div, cnt from itx"):
+        if kind not in KINDS:
+            raise ValueError(f"transaction {tid}: unsupported investment type {kind}")
+        trades[tid] = (kind, inv, div, count)
     payees = dict(db.execute("select id, name from payee"))
     first = dict(db.execute("select acct, min(date) from post group by 1"))
     for i, init in db.execute("select id, init from acct"):
@@ -248,6 +252,8 @@ def entries(db, names):
             yield e
     for tid, day, amt, tamt, kind, a1, s1, a2, s2, payee, cat, comment, number in db.execute(
             "select id, date, amt, tamt, type, a1, s1, a2, s2, payee, cat, comment, num from txn order by date, id"):
+        if kind not in (1, 2, 3):
+            raise ValueError(f"transaction {tid}: unsupported transaction type {kind}")
         amt, main = dec(amt), names.accounts[a1]
         narration = comment or ("Transfer" if kind == 3 else "")
         if tid in trades and not esc(comment):
@@ -319,7 +325,7 @@ def write(db, out, config=None):
     years = collections.defaultdict(list)
     opened: dict[str, str] = {}
     last: dict[str, str] = {}
-    for e in entries(db, names):  # all of them before any file is touched, because a bad amount stops here
+    for e in entries(db, names):  # Validate all entries before touching any files.
         years[e.date[:4]].append(str(e))
         for a in e.accounts:
             opened[a] = min(opened.get(a, e.date), e.date)
