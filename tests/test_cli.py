@@ -149,3 +149,20 @@ def test_paystub_rejects_combined_gusto_pdf_and_prints_only_valid_file(monkeypat
     assert "Income:Wages:Gross-Pay  -1000.00 USD" in got.out
     assert "Expenses:Taxes:Federal  200.00 USD" in got.out
     assert "Assets:Investments:401k  100.00 USD" in got.out
+
+
+def test_paystub_prints_only_gusto_paychecks_with_matching_totals(monkeypatch, capsys):
+    config = Path(__file__).parent.parent / "examples" / "paystubs.toml"
+    mock_pdfs(monkeypatch, {
+        "taxes.pdf": [gusto_page("Jan 15, 2030", 1, tax_total=199)],
+        "deductions.pdf": [gusto_page("Jan 31, 2030", 2, deduction_total=99)],
+        "valid.pdf": [gusto_page("Feb 15, 2030", 3, tax_total=200, deduction_total=100)],
+    })
+    status = cli.main(["paystub", "--config", str(config), "taxes.pdf", "deductions.pdf", "valid.pdf"])
+    got = capsys.readouterr()
+    assert status == 1
+    assert "PROBLEM taxes.pdf p1: Employee Taxes" in got.err
+    assert "PROBLEM deductions.pdf p1: Pre Tax Deductions" in got.err
+    assert got.out.count("Paycheck") == 1
+    assert 'paystub: "valid.pdf p1"' in got.out
+    assert "taxes.pdf" not in got.out and "deductions.pdf" not in got.out

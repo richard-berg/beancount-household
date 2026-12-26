@@ -39,14 +39,15 @@ class Stub:
     totals: dict = field(default_factory=dict)    # section -> stated current total
     deposits: list = field(default_factory=list)  # (last four digits, amount)
     text: str = ""  # used to recognise the employer
-    summary_totals: dict[str, D] = field(default_factory=dict)  # independent of Workday PDF detail table totals
+    summary_totals: dict[str, D] = field(default_factory=dict)  # independent of PDF detail table totals
 
     def total(self, section):
         return sum(self.current.get(section, {}).values(), ZERO)
 
     def check(self):
         bad = []
-        for source, totals in (("stated", self.totals), ("Workday Current summary", self.summary_totals)):
+        summary_source = "Gusto summary" if self.kind == "gusto" else "Workday Current summary"
+        for source, totals in (("stated", self.totals), (summary_source, self.summary_totals)):
             for section, expected in totals.items():
                 current = self.total(section)
                 if current != expected:
@@ -254,8 +255,11 @@ def gusto(path):
             add(s.current.setdefault(sec, {}), label, cur)
             add(s.ytd.setdefault(sec, {}), label, ytd)
     s.gross, s.net = summary["Gross Earnings"], summary["Net Pay"]
-    s.totals["Employee Taxes"] = summary["Taxes"]
-    s.totals["Pre Tax Deductions"] = summary["Pre-Tax Deductions/Contributions"] + summary["Post-Tax Deductions/Contributions"]
+    s.summary_totals = {
+        "Employee Taxes": summary["Taxes"],
+        # Gusto lists both kinds of deductions in one detail table.
+        "Pre Tax Deductions": summary["Pre-Tax Deductions/Contributions"] + summary["Post-Tax Deductions/Contributions"],
+    }
     flat = re.sub(r"\s+", " ", full.split("Employee Gross Earnings")[0])
     s.deposits = [(a, num(b)) for a, b in re.findall(r"\( ?\. \. \. (\d{4}) ?\): ?.{0,60}?(\$[\d,]+\.\d\d)", flat)]
     return s
