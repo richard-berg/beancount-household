@@ -23,6 +23,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from decimal import Decimal as D
+from decimal import InvalidOperation
 from pathlib import Path
 
 from beancount import loader
@@ -36,20 +37,27 @@ GAINS = {3: "Dividends", 7: "Short-Gains", 8: "Long-Gains"}
 DISCREPANCY = "Equity:Import-Discrepancy"
 
 SCHEMA = """
-create table acct(id, name, closed, grp, num, init, comment);
+create table acct(id, name, closed, grp, num, init text, comment);
 create table grp(id, name);
 create table cat(id, name);
 create table payee(id, name);
 create table inv(id, name, sym);
 create table rule(search, payee, category);
-create table txn(id, date, amt, tamt, type, a1, s1, a2, s2, payee, cat, comment, num);
-create table split(txn, n, amt, tamt, cat, acct, state, comment);
-create table itx(txn, type, inv, div, cnt);
+create table txn(id, date, amt text, tamt text, type, a1, s1, a2, s2, payee, cat, comment, num);
+create table split(txn, n, amt text, tamt text, cat, acct, state, comment);
+create table itx(txn, type, inv, div text, cnt text);
+-- SQLite's unary minus converts decimal text to a binary float. Flip only the sign.
 create view post as
-  select id txn, date, a1 acct, case when type = 3 then -amt else amt end amt from txn
-  union all select id, date, a2, coalesce(tamt, amt) from txn where type = 3
-  union all select t.id, t.date, s.acct, -coalesce(s.tamt, s.amt) from split s join txn t on t.id = s.txn
-    where s.acct is not null;
+  select txn, date, acct,
+    case when not negate then amt
+         when substr(amt, 1, 1) = '-' then substr(amt, 2)
+         else '-' || amt end amt
+  from (
+    select id txn, date, a1 acct, amt, type = 3 as negate from txn
+    union all select id, date, a2, coalesce(tamt, amt), 0 from txn where type = 3
+    union all select t.id, t.date, s.acct, coalesce(s.tamt, s.amt), 1 from split s join txn t on t.id = s.txn
+      where s.acct is not null
+  );
 """
 
 
@@ -85,7 +93,7 @@ def to_sqlite(root, path=":memory:"):
 
     for a in root.find("AccountCollection"):
         put("acct", ref(a, "AccountID"), a.get("Name"), a.get("IsClosed") == "TRUE", ref(a, "AccountGroupID"), a.get("Number"),
-            a.get("InitialBalance"), a.get("Comment"))
+            decimal_text(a, "InitialBalance"), a.get("Comment"))
     for a in root.find("AccountGroupCollection"):
         put("grp", ref(a, "AccountGroupID"), a.get("Name"))
     for a in root.find("CategoryCollection"):
@@ -100,26 +108,38 @@ def to_sqlite(root, path=":memory:"):
         accts = [int(q.get("ID")) for q in x.findall("AccountID")] + [None, None]
         states = [int(q.get("State")) for q in x.findall("TransactionState")] + [None, None]
         tid = ref(x, "TransactionID")
-        put("txn", tid, x.get("Date"), num(x.get("Amount")), num(x.get("TransferAmount")), int(x.find("TransactionType").get("Type")),
-            accts[0], states[0], accts[1], states[1], ref(x, "PayeeID"), ref(x, "CategoryID"), x.get("Comment"), x.get("Number"))
+        put("txn", tid, x.get("Date"), decimal_text(x, "Amount"), decimal_text(x, "TransferAmount"),
+            int(x.find("TransactionType").get("Type")), accts[0], states[0], accts[1], states[1],
+            ref(x, "PayeeID"), ref(x, "CategoryID"), x.get("Comment"), x.get("Number"))
         for n, q in enumerate(x.findall("SplitList/SplitItem")):
             z = q.find("TransactionState")
-            put("split", tid, n, num(q.get("Amount")), num(q.get("TransferAmount")), ref(q, "CategoryID"), ref(q, "AccountID"),
-                int(z.get("State")) if z is not None else None, q.get("Comment"))
+            put("split", tid, n, decimal_text(q, "Amount"), decimal_text(q, "TransferAmount"), ref(q, "CategoryID"),
+                ref(q, "AccountID"), int(z.get("State")) if z is not None else None, q.get("Comment"))
         q = x.find("InvestmentTransaction")
         if q is not None:
-            put("itx", tid, int(q.find("InvestmentTransactionType").get("Type")), ref(q, "InvestmentID"), num(q.get("Dividend")),
-                num(q.get("Count")))
+            put("itx", tid, int(q.find("InvestmentTransactionType").get("Type")), ref(q, "InvestmentID"),
+                decimal_text(q, "Dividend"), decimal_text(q, "Count"))
     db.commit()
     return db
 
 
-def num(x):
-    return float(x) if x not in (None, "") else None
+def decimal_text(element, attribute):
+    """Keep exact decimal text in SQLite and distinguish missing transfer amounts from zero."""
+    raw = element.get(attribute)
+    if raw in (None, ""):
+        return None
+    try:
+        value = D(raw)
+    except InvalidOperation as exc:
+        raise ValueError(f"invalid AceMoney {attribute}: expected a decimal number") from exc
+    # Decimal silently strips underscores even outside a pair of digits.
+    if not value.is_finite() or re.search(r"(?<!\d)_|_(?!\d)", raw):
+        raise ValueError(f"invalid AceMoney {attribute}: expected a finite decimal number")
+    return str(value)
 
 
 def dec(x):
-    return D(repr(float(x))) if x not in (None, "") else D(0)
+    return D(x) if x not in (None, "") else D(0)
 
 
 def fmt(x):
@@ -315,8 +335,9 @@ def verify(db, main, config=None):
         if dec(init):
             year = db.execute("select min(date) from post where acct = ?", (i,)).fetchone()[0][:4]
             want[names.accounts[i], int(year)] += dec(init)
-    for i, year, total in db.execute("select acct, substr(date, 1, 4), sum(amt) from post group by 1, 2"):
-        want[names.accounts[i], int(year)] += dec(total)
+    # Accumulate individual rows in Decimal. SQLite SUM would coerce the amounts to floats.
+    for i, year, amount in db.execute("select acct, substr(date, 1, 4), amt from post"):
+        want[names.accounts[i], int(year)] += dec(amount)
     problems, checked = [f"ledger error: {e.message}" for e in errors], 0
     years = range(min(y for _, y in want), max(y for _, y in want) + 1)
     for a in names.accounts.values():
@@ -325,20 +346,24 @@ def verify(db, main, config=None):
             have, need, checked = have + cash[a, y], need + want[a, y], checked + 1
             if abs(have - need) > D("0.005"):
                 problems.append(f"{a} at the end of {y}: ledger {have}, AceMoney {need}")
-    for i, inv, total in db.execute(
-            "select t.a1, x.inv, sum(case when x.type in (2, 6) then -cnt else cnt end) from itx x join txn t on t.id = x.txn group by 1, 2"):
-        a, checked = f"{names.accounts[i]}:{names.symbols[inv]}", checked + 1
-        if abs(shares[a] - dec(total)) > D("0.0005"):
+    want_shares: dict[str, D] = collections.defaultdict(D)
+    for i, inv, kind, qty in db.execute("select t.a1, x.inv, x.type, x.cnt from itx x join txn t on t.id = x.txn"):
+        a = f"{names.accounts[i]}:{names.symbols[inv]}"
+        want_shares[a] += -dec(qty) if kind in (2, 6) else dec(qty)
+    for a, total in want_shares.items():
+        checked += 1
+        if abs(shares[a] - total) > D("0.0005"):
             problems.append(f"{a}: ledger {shares[a]} shares, AceMoney {total}")
     want_spent: dict[tuple, D] = collections.defaultdict(D)
-    for cat, year, sign, total in db.execute("""
-            select cat, substr(date, 1, 4), amt < 0, sum(amt) from txn
+    for cat, year, amount, is_split in db.execute("""
+            select cat, substr(date, 1, 4), amt, 0 from txn
               where type <> 3 and id not in (select txn from split) and id not in (select txn from itx)
-                and not (cat is null and coalesce(comment, '') = 'Opening Balance') group by 1, 2, 3
-            union all select s.cat, substr(t.date, 1, 4), 1, sum(s.amt) from split s join txn t on t.id = s.txn
-              where s.acct is null and t.id not in (select txn from itx) group by 1, 2"""):
-        a = names.categories[cat] if cat else ("Expenses" if sign else "Income") + ":Uncategorized"
-        want_spent[a, year] -= dec(total)
+                and not (cat is null and coalesce(comment, '') = 'Opening Balance')
+            union all select s.cat, substr(t.date, 1, 4), s.amt, 1 from split s join txn t on t.id = s.txn
+              where s.acct is null and t.id not in (select txn from itx)"""):
+        value = dec(amount)
+        a = names.categories[cat] if cat else ("Expenses" if is_split or value < 0 else "Income") + ":Uncategorized"
+        want_spent[a, year] -= value
     for key in sorted(set(spent) | set(want_spent)):
         checked += 1
         if key[0].startswith("Income:Investment-Income"):
