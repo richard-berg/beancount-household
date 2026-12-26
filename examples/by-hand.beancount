@@ -1,0 +1,6 @@
+2030-05-20 ! "Acme Parking" "Parking for a rehearsal"
+  Liabilities:Cards:Example5  -25 USD
+  Expenses:Parking  25 USD
+    business: "music"
+    purpose: "Parking for a rehearsal"
+    added: 2030-05-20

@@ -2,7 +2,7 @@
 
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import get_close_matches
 from itertools import groupby
 
@@ -64,7 +64,7 @@ def _blocks(filename):
 
 
 def _scopes(filename):
-    """Keep the directive line for matching Beancount's duplicate diagnostics."""
+    """Keep the directive line for parser errors and the posting line for booked amounts."""
     defaults: dict[str, list[_Occurrence]] = defaultdict(list)
     transaction_line = None
     for header, labels in _blocks(filename):
@@ -72,7 +72,7 @@ def _scopes(filename):
         second, _, _, key = header[1]
         if kind == "INDENT":
             if transaction_line is not None:
-                yield transaction_line, "posting", labels
+                yield transaction_line, line, "posting", labels
             continue
 
         transaction_line = None
@@ -82,16 +82,16 @@ def _scopes(filename):
             defaults[key].pop()
         elif kind == "DATE":
             if second == "OPEN":
-                yield line, "account", labels
+                yield line, line, "account", labels
             elif second == "COMMODITY":
-                yield line, "commodity", labels
+                yield line, line, "commodity", labels
             elif second in ("TXN", "ASTERISK", "FLAG", "CAPITAL", "HASH"):
                 transaction_line = line
                 if defaults:
                     # Explicit transaction labels override pushed defaults.
                     keys = {label.key for label in labels}
                     labels.extend(stack[-1] for name, stack in defaults.items() if stack and name not in keys)
-                yield line, "transaction", labels
+                yield line, line, "transaction", labels
 
 
 def _single_typo(key: str, name: str) -> bool:
@@ -114,14 +114,16 @@ def _suggestion(key, known):
     # Similarity scores can miss one typo in short keys or repeated letters.
     if not matches:
         matches = [name for name in known if _single_typo(key, name)]
-    return f"; did you mean {matches[0]!r}?" if matches else ""
+    return matches[0] if matches else None
 
 
 def _problem(source: _Occurrence, place: str, settings: Household, accounts: set[str]) -> str | None:
     key, token, value = source.key, source.token, source.text
     label = settings.labels.get(key)
     if label is None:
-        return f"unknown label {key!r}{_suggestion(key, settings.labels)}"
+        suggestion = _suggestion(key, settings.labels)
+        hint = f"; did you mean {suggestion!r}?" if suggestion else ""
+        return f"unknown label {key!r}{hint}"
     if place not in label.on:
         allowed = " or ".join("commodities" if p == "commodity" else p + "s" for p in label.on)
         return f"label {key!r} on {place} is only for {allowed}"
@@ -149,26 +151,56 @@ def _problem(source: _Occurrence, place: str, settings: Household, accounts: set
     return None
 
 
-def problems(entries, files, settings: Household):
-    """Return diagnostics and any parser duplicates located more precisely here."""
+@dataclass
+class CheckedScope:
+    """The labels on one directive or posting, including pushed defaults."""
+
+    filename: str
+    entry_line: int
+    line: int
+    place: str
+    keys: set[str] = field(default_factory=set)
+    errors: list[tuple[int, str, str]] = field(default_factory=list)
+    duplicates: set[str] = field(default_factory=set)
+
+
+def checked_scopes(entries, files, settings: Household, *, keys: set[str] | None = None):
+    """Check authored labels, optionally limiting diagnostics to a report's keys."""
     accounts = {e.account for e in entries if isinstance(e, data.Open)}
-    errors = set()  # A pushed label may apply to multiple transactions.
-    duplicates = set()
     for filename in files:
-        for entry_line, place, labels in _scopes(filename):
+        for entry_line, line, place, labels in _scopes(filename):
+            scope = CheckedScope(filename, entry_line, line, place)
             seen: dict[str, int] = {}
             for source in labels:
-                key, line = source.key, source.line
+                key = source.key
                 if reserved(key):
                     continue
+                if keys is not None:
+                    relevant = key if key in settings.labels else _suggestion(key, settings.labels)
+                    if relevant not in keys:
+                        continue
                 if key in seen:
-                    errors.add((filename, line, f"label {key!r} given twice (first on line {seen[key]})"))
-                    duplicates.add((filename, entry_line, place, key))
+                    message = f"label {key!r} given twice (first on line {seen[key]})"
+                    scope.errors.append((source.line, key, message))
+                    scope.duplicates.add(key)
                 else:
-                    seen[key] = line
+                    seen[key] = source.line
+                    scope.keys.add(key)
                 problem = _problem(source, place, settings, accounts)
                 if problem:
-                    errors.add((filename, line, problem))
+                    scope.errors.append((source.line, key, problem))
+            yield scope
+
+
+def problems(entries, files, settings: Household):
+    """Return diagnostics and any parser duplicates located more precisely here."""
+    errors = set()  # A pushed label may apply to multiple transactions.
+    duplicates = set()
+    for scope in checked_scopes(entries, files, settings):
+        for line, _, message in scope.errors:
+            errors.add((scope.filename, line, message))
+        for key in scope.duplicates:
+            duplicates.add((scope.filename, scope.entry_line, scope.place, key))
     return [LabelProblem(f"{path}:{line}: {message}") for path, line, message in sorted(errors)], duplicates
 
 
