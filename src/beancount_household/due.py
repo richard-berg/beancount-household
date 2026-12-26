@@ -10,11 +10,11 @@ import contextlib
 import copy
 import datetime
 import json
-import os
 import re
-import tempfile
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
+
+from . import atomic
 
 VERSION = 1
 FILE_KEYS = ("version", "monthly_spending", "items")
@@ -74,17 +74,7 @@ def write_text(path, text, *, protect_list=None):
     destination = Path(path).resolve()
     if protect_list is not None and destination.exists() and destination.samefile(protect_list):
         raise DueError(f"{path} would overwrite the due list. Choose a different .ics file")
-    fd, temp = tempfile.mkstemp(dir=destination.parent, prefix=destination.name, suffix=".tmp")
-    try:
-        with open(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temp, destination)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(temp)
-        raise
+    atomic.write_text(destination, text)
 
 
 def _ordered(record, keys):

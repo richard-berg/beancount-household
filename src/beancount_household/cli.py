@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import acemoney, checks, due_commands, entries, labels, paystubs
+from . import acemoney, business_commands, checks, due_commands, entries, labels, paystubs
 
 
 def main(argv=None):
@@ -29,6 +29,7 @@ def main(argv=None):
     c.add_argument("xml")
     c.add_argument("ledger")
     c.add_argument("--config", help="see examples/acemoney.toml")
+    business_commands.add_parser(sub)
     due_commands.add_parser(sub)
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
@@ -46,6 +47,9 @@ def main(argv=None):
             print(f"note: {note}")
     elif args.command == "scan":
         problems = list(checks.file_problems(args.root))
+    elif args.command == "business":
+        problems = business_commands.run(args)
+        limit = len(problems)
     elif args.command == "due":
         problems = due_commands.run(args)
     else:
