@@ -1,0 +1,19 @@
+# Copy this optional file beside the main ledger, or use check main.beancount --settings PATH.
+# A business needs a name and owner. Its key uses lowercase words joined
+# by hyphens. Write business: "music" on a transaction or posting.
+# The key "none" is reserved for entries with no business.
+[businesses.music]
+name = "Music"
+owner = "Sam"
+
+# Add a label with its allowed places (account, commodity, transaction,
+# posting) and type (text, date, amount, number, yes/no, account, business).
+# Built-in labels cannot be replaced. Here a posting can say vintage: 2030.
+[labels.vintage]
+on = ["posting"]
+type = "number"
+
+# The paystub command prints the original pay stub line on some postings.
+[labels.line]
+on = ["posting"]
+type = "text"

@@ -6,6 +6,7 @@ fails when a count goes up, and asks you to lower the limit when it goes down.
 """
 
 import collections
+import os
 import re
 import subprocess
 import tomllib
@@ -13,6 +14,8 @@ from pathlib import Path
 
 from beancount import loader
 from beancount.core import data
+
+from . import household, labels
 
 IDS = ("ace_id", "paystub", "bank_id")  # each value may appear on one transaction only
 CARD_PAYMENT = re.compile(r"(?i)\b(auto ?pay(ment)?|payment[ -]+thank you|thank you|online payment|payment received|epayment|e-payment)\b")
@@ -65,10 +68,21 @@ def file_problems(root):
                     yield f"{name}:{n}: looks like a {kind}"
 
 
-def run(ledger, limits_file=None):
+def run(ledger, limits_file=None, settings_file=None):
     """Check a ledger. Without a limits file, no known problems are tolerated."""
-    entries, errors, _ = loader.load_file(str(ledger))
-    problems = [f"{e.source.get('filename', '?')}:{e.source.get('lineno', '?')}: {e.message}" for e in errors]
+    ledger = os.path.expandvars(os.path.expanduser(ledger))  # as Beancount does, so household.toml is found beside it
+    entries, errors, options = loader.load_file(ledger)
+    problems: list[str] = []
+    duplicates = set()
+    try:
+        settings = household.load(ledger, settings_file)
+        label_errors, duplicates = labels.problems(entries, options["include"], settings)
+        problems.extend(label_errors)
+    except (household.SettingsError, OSError) as exc:
+        problems.append(str(exc))
+    for error in errors:
+        if not labels.already_reported(error, duplicates):
+            problems.append(f"{error.source.get('filename', '?')}:{error.source.get('lineno', '?')}: {error.message}")
     more, counts = ledger_problems(entries)
     problems += more
     limits = tomllib.loads(Path(limits_file).read_text(encoding="utf-8")) if limits_file else {}

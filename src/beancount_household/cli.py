@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import acemoney, checks, due_commands, entries, paystubs
+from . import acemoney, checks, due_commands, entries, labels, paystubs
 
 
 def main(argv=None):
@@ -15,6 +15,7 @@ def main(argv=None):
     c.add_argument("files", nargs="+")
     c = sub.add_parser("check", help="check a ledger for problems Beancount doesn't catch")
     c.add_argument("ledger")
+    c.add_argument("--settings", help="businesses and labels (default: household.toml beside the ledger)")
     c.add_argument("--limits", help="TOML file with the number of known problems to tolerate")
     c = sub.add_parser("scan", help="look for secrets and source documents in the files git would commit")
     c.add_argument("root", nargs="?", default=".")
@@ -34,10 +35,12 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8")
 
     problems = []
+    limit = 50
     if args.command == "paystub":
         problems = paystub(args.files, entries.load_config(args.config))
     elif args.command == "check":
-        problems, notes, counts, n = checks.run(args.ledger, args.limits)
+        problems, notes, counts, n = checks.run(args.ledger, args.limits, args.settings)
+        limit += sum(isinstance(p, labels.LabelProblem) for p in problems)
         print(f"{n} transactions; " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
         for note in notes:
             print(f"note: {note}")
@@ -47,10 +50,10 @@ def main(argv=None):
         problems = due_commands.run(args)
     else:
         problems = convert(ap, args)
-    for p in problems[:50]:
+    for p in problems[:limit]:
         print(f"PROBLEM {p}", file=sys.stderr)
-    if len(problems) > 50:
-        print(f"... and {len(problems) - 50} more", file=sys.stderr)
+    if len(problems) > limit:
+        print(f"... and {len(problems) - limit} more", file=sys.stderr)
     return 1 if problems else 0
 
 
