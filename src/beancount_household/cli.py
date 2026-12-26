@@ -13,6 +13,7 @@ from . import (
     acemoney_sanitize,
     bank_files,
     bank_import,
+    business_add,
     business_report,
     checks,
     due_commands,
@@ -48,12 +49,23 @@ def main(argv=None):
     c.add_argument("step", choices=("rows", "transfers", "loans", "reconcile"))
     c.add_argument("config", help="see examples/import.toml")
     c.add_argument("--write", action="store_true", help="change the ledger; without this, only show what would change")
-    c = sub.add_parser("business", help="report a year's income, expenses and missing details for each business")
-    c.add_argument("action", choices=("report",))
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--ledger", default="main.beancount", help="default: main.beancount in this folder")
+    shared.add_argument("--settings", help="businesses and labels (default: household.toml beside the ledger)")
+    actions = sub.add_parser("business", help="enter a business purchase, or report a year").add_subparsers(dest="action", required=True)
+    c = actions.add_parser("add", parents=[shared], help="add a purchase to the ledger; asks for each part if you give none")
+    c.add_argument("date", nargs="?", help="such as 2030-05-20")
+    c.add_argument("amount", nargs="?", help="in USD, above zero")
+    c.add_argument("payee", nargs="?")
+    c.add_argument("--from", dest="source", metavar="ACCOUNT", help="the account that paid")
+    c.add_argument("--category", metavar="ACCOUNT", help="the usual expense account")
+    c.add_argument("--business", metavar="KEY")
+    c.add_argument("--purpose", help="why it was for the business")
+    c.add_argument("--receipt", help="where the receipt is")
+    c.add_argument("--today", metavar="YYYY-MM-DD", help="use this as today's date")
+    c = actions.add_parser("report", parents=[shared], help="a year's income, expenses and missing details for each business")
     c.add_argument("year", type=int)
     c.add_argument("--business", metavar="KEY", help="only this one")
-    c.add_argument("--ledger", default="main.beancount", help="default: main.beancount in this folder")
-    c.add_argument("--settings", help="businesses and labels (default: household.toml beside the ledger)")
     c = sub.add_parser("scan", help="look for secrets and source documents in the files git would commit")
     c.add_argument("root", nargs="?", default=".")
     c = sub.add_parser("convert-acemoney", help="build a ledger's history from an AceMoney XML export, then verify it")
@@ -107,7 +119,10 @@ def main(argv=None):
                 print(f"ASK {question}")
     elif args.command == "business":
         try:
-            text, problems = business_report.run(args.ledger, args.year, args.business, args.settings)
+            if args.action == "add":
+                text = "\n".join(business_add.run(args))
+            else:
+                text, problems = business_report.run(args.ledger, args.year, args.business, args.settings)
         except (OSError, ValueError) as e:
             problems = str(e).split("\n")
         else:

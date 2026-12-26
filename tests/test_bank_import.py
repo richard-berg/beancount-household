@@ -546,3 +546,19 @@ def test_command_reports_a_problem_without_a_traceback(home, capsys):
 def test_example_settings_load():
     assert len(bank_import.load_config("examples/import.toml").accounts) == 4
     assert set(household.load("x", "examples/household.toml").parts) == {"paycheck", "service"}
+
+
+def test_a_purchase_entered_first_keeps_its_labels_when_the_bank_record_arrives(home, capsys):
+    (home.root / "household.toml").write_text('statements = ["Liabilities"]\n[businesses.music]\nname = "Music"\nowner = "Sam"\n')
+    ledger = ["--ledger", str(home.root / "main.beancount")]
+    assert cli.main(["business", "add", "2030-02-03", "25", "Acme", *ledger, "--from", "Liabilities:Cards:One", "--category", "Expenses:Food",
+                     "--business", "music", "--purpose", "Rehearsal lunch", "--today", "2030-02-04"]) == 0
+    home.file("one.qfx", qfx([("20300205", "-25.00", "a", "ACME 0042")], "-25.00", number="2222"))
+    home.config(("Liabilities:Cards:One", "one.qfx"))
+    assert home.run("rows") == home.run("reconcile") == []
+    entry, = home.entries()
+    assert (entry.flag, entry.payee, entry.postings[0].meta["bank_id"]) == ("*", "Acme", "a")
+    assert entry.postings[1].meta["business"] == "music" and entry.postings[1].meta["purpose"] == "Rehearsal lunch"
+    capsys.readouterr()
+    assert cli.main(["business", "report", "2030", *ledger]) == 0
+    assert "$25" in (out := capsys.readouterr().out) and "not confirmed" not in out
