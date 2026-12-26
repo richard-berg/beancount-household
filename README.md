@@ -6,6 +6,8 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 |---|---|
 | `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub |
 | `check main.beancount` | Finds duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
+| `business add` | Records a purchase and its purpose in the ledger |
+| `business report YEAR` | Lists income, expenses, profit and missing details for each business |
 | `due` | Shows what needs doing next, from one dated list of money owed, credits, offers and deadlines |
 | `scan` | Finds secrets and source documents in the files git would commit |
 | `convert-acemoney EXPORT.xml FOLDER` | Turns an AceMoney XML export into a ledger, then compares balances, share counts and category totals |
@@ -29,6 +31,77 @@ you haven't mapped, is rejected with a message. The entry is printed, not saved.
     uncategorized = 120
     accounts_without_owner = 4
 
+## Business purchases
+
+Try the [made-up ledger](examples/business/main.beancount) with its [hand-entered purchase](examples/business/by-hand.beancount).
+
+    uv run beancount-household business report 2030 --ledger examples/business/main.beancount
+
+The example shows $300 of income and $135 of expenses after a refund, leaving $165 of profit. The report calls out
+a late label and a parking charge that still needs confirmation.
+
+### Set up the ledger
+
+Both commands use `main.beancount` in the current folder unless you give `--ledger PATH`. Everything lives in the
+ledger. Include the file for hand-entered purchases and declare each business once with its key, name and owner.
+
+```beancount
+include "by-hand.beancount"
+
+2030-01-01 custom "business" "music" "Music"
+  owner: "Sam"
+
+2030-01-01 open Liabilities:Cards:Example5 USD
+2030-01-01 open Expenses:Parking USD
+  tax_line: "Parking and tolls"
+```
+
+Use lowercase words joined by hyphens for the key. `none` is reserved. Purchases can predate the declaration.
+Keep your usual household categories. A `tax_line` on an account applies to its children too. The closest line wins.
+
+### Record a purchase
+
+Run `uv run beancount-household business add` to answer the prompts, or give the details in one command.
+
+    uv run beancount-household business add 2030-05-20 25 "Acme Parking" --from Liabilities:Cards:Example5 --category Expenses:Parking --business music --purpose "Parking for a rehearsal" --receipt "email 2030-05-20"
+
+Use a positive USD amount and a date through today. Both accounts must be open on that date. Pay from an `Assets:`
+or `Liabilities:` account and choose an `Expenses:` category. Keep each field on one line. Only `--receipt` is optional
+among the purchase details. For tests, `--today 2030-05-20` sets today's date.
+
+The command appends a transaction to `by-hand.beancount` beside the main ledger, creating the included file if needed.
+It checks the ledger before and after the change and rolls back a purchase that causes Beancount errors. It uses the
+purpose as the narration and puts the labels on the expense posting. The `!` flag means the bank has yet to confirm it.
+**Check for duplicates when importing.** There is no automatic matching yet.
+
+### Labels and annual reports
+
+Put labels on a transaction or on individual postings. Each posting label overrides the corresponding transaction
+label. For a mixed purchase, put `business: "none"` on the personal category posting. Only `Expenses:` and `Income:`
+postings count. Leave the payment posting unlabelled.
+
+| Label | Example | Meaning |
+|---|---|---|
+| `business` | `"music"` | The declared key |
+| `purpose` | `"Parking for a rehearsal"` | Why the business needed it |
+| `receipt` | `"email 2030-05-20"` | Where to find the receipt. The command never opens it |
+| `added` | `2030-05-20` or `"2030-05-20"` | When you added the label. The command sets this to today |
+| `client` | `"Acme Choir"` | Who paid the business |
+
+    uv run beancount-household business report 2030
+    uv run beancount-household business report 2030 --business music
+
+The read-only report uses the transaction year. Income is grouped by client with the posting sign reversed. Expenses
+are grouped by tax form line, with refunds reducing the total. Profit is income less expenses.
+
+**To fix** lists income missing a client and expenses missing a purpose, receipt, tax form line or added date.
+Refunds need no purpose, receipt or added date. Expenses labelled more than 60 days later and purchases still flagged
+`!` also appear here. These reminders leave the exit code unchanged.
+
+Beancount errors stop the report. Problems with business declarations, unknown keys, misplaced business labels,
+invalid added dates or non-USD postings go to standard error and give exit code 1. The rest of the report still
+prints. Non-USD postings are excluded. The report doesn't decide what can be deducted.
+
 ## What's due
 
 `due` keeps one list of things with dates: refunds, card credits, signup offers, premiums, tax deadlines. It's a JSON file,
@@ -36,6 +109,8 @@ you haven't mapped, is rejected with a message. The entry is printed, not saved.
 
 | Command | What it does |
 |---|---|
+| `business add` | Records a purchase and its purpose in the ledger |
+| `business report YEAR` | Lists income, expenses, profit and missing details for each business |
 | `due` | Shows what's overdue, due in 14 days, due in 60 days, and waiting on others |
 | `due add` | Asks for a new item, one part at a time |
 | `due show ITEM` | Shows everything about one item, with step numbers |
