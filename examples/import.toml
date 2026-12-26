@@ -1,0 +1,31 @@
+# Settings for the `bank` command. Copy this beside your ledger. Paths are relative to this file. All data here is made up.
+ledger = "main.beancount"
+folder = "downloads"
+
+# One for each account you downloaded. The number in each file is compared with the account's `number` label.
+[[account]]
+account = "Assets:Bank:Acme-Checking"
+files = ["acme-checking*.qfx"]
+
+[[account]]
+account = "Liabilities:Cards:Example-Card"
+files = ["example-card*.qfx"]
+names = "EXAMPLE"  # how your bank's records name this card's bank; a payment has to match it
+
+# For an account whose file has no balance you can trust, give the one on the bank's site.
+[[account]]
+account = "Assets:Bank:Acme-Savings"
+files = ["acme-savings*.qfx"]
+balance = 250.00
+balance_date = 2030-03-31
+
+# Where to put the other side of rows you recognize. The first match wins. Anything else stays uncategorized.
+# An account under `Uncategorized` says what the entry is still waiting for.
+[[place]]
+text = "ACME CORP PAYROLL"
+account = "Income:Uncategorized:Paycheck"
+
+[transfers]
+since = 2030-01-01
+never = "ACME CORP"  # text that is never a transfer, such as an employer's name
+pairs = []  # bank IDs you matched by hand, such as [["id-1", "id-2"]]; "ace:123" for an AceMoney entry without one

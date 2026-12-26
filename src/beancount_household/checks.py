@@ -15,9 +15,10 @@ from pathlib import Path
 from beancount import loader
 from beancount.core import data
 
-from . import household, labels
+from . import household, labels, status
 
-IDS = ("ace_id", "paystub", "bank_id")  # each value may appear on one transaction only
+IDS = ("ace_id", "paystub", "bank_id")  # each value may appear once. On a posting, a bank_id is only compared within its account
+OPTIONAL = ("guessed_categories", "missing_parts", "waiting_for_details")  # shown when there are any; fail only if a limit is set
 CARD_PAYMENT = re.compile(r"(?i)\b(auto ?pay(ment)?|payment[ -]+thank you|thank you|online payment|payment received|epayment|e-payment)\b")
 SOURCE_FILES = (".pdf", ".xlsx", ".xml", ".amj", ".db")
 SECRETS = {
@@ -27,8 +28,10 @@ SECRETS = {
 }
 
 
-def ledger_problems(entries):
+def ledger_problems(entries, settings=None):
     """Return (errors, counts of tolerated problems)."""
+    settings = settings or household.Household({}, household.BUILTIN_LABELS)
+    proof = status.Proof(entries, settings)
     errors: list[str] = []
     counts: collections.Counter[str] = collections.Counter()
     seen: dict[str, set] = collections.defaultdict(set)
@@ -43,8 +46,20 @@ def ledger_problems(entries):
             if value and value in seen[key]:
                 errors.append(f"{e.date} {e.payee}: {key} {value!r} was already imported")
             seen[key].add(value)
+        for p in e.postings:
+            for key in ("ace_id", "bank_id"):
+                value = (p.meta or {}).get(key)
+                scope = key if key == "ace_id" else f"{key} {p.account}"
+                if value and value in seen[scope]:
+                    errors.append(f"{e.date} {e.payee}: {key} {value!r} on {p.account} was already imported")
+                seen[scope].add(value)
         accounts = {p.account for p in e.postings}
-        counts["uncategorized"] += any(a.endswith(":Uncategorized") for a in accounts)
+        reasons = status.incomplete(e, settings)
+        counts["uncategorized"] += "uncategorized" in reasons
+        found = [name for name, kind in zip(OPTIONAL, ("guessed", "missing parts", "waiting")) if kind in reasons]
+        if settings.statements and e.flag == "*" and proof.checkable(e) and proof.missing(e):
+            found.append("reconciled_without_proof")
+        counts.update(found)
         counts["import_discrepancies"] += "Equity:Import-Discrepancy" in accounts
         paid_card = any(p.account.startswith("Liabilities:Cards:") and p.units and (p.units.number or 0) > 0 for p in e.postings)
         if paid_card and CARD_PAYMENT.search(f"{e.payee} {e.narration}") and any(a.startswith(("Expenses:", "Income:")) for a in accounts):
@@ -74,6 +89,7 @@ def run(ledger, limits_file=None, settings_file=None):
     entries, errors, options = loader.load_file(ledger)
     problems: list[str] = []
     duplicates = set()
+    settings = None
     try:
         settings = household.load(ledger, settings_file)
         label_errors, duplicates = labels.problems(entries, options["include"], settings)
@@ -83,7 +99,7 @@ def run(ledger, limits_file=None, settings_file=None):
     for error in errors:
         if not labels.already_reported(error, duplicates):
             problems.append(f"{error.source.get('filename', '?')}:{error.source.get('lineno', '?')}: {error.message}")
-    more, counts = ledger_problems(entries)
+    more, counts = ledger_problems(entries, settings)
     problems += more
     limits = tomllib.loads(Path(limits_file).read_text(encoding="utf-8")) if limits_file else {}
     notes = []
@@ -91,7 +107,7 @@ def run(ledger, limits_file=None, settings_file=None):
         have, limit = counts[name], limits.get(name, 0)
         if type(limit) is not int or limit < 0:
             problems.append(f"{limits_file}: {name} must be a nonnegative integer")
-        elif have > limit:
+        elif have > limit and (name in limits or name not in OPTIONAL):
             problems.append(f"{name}: {have}, up from {limit}")
         elif have < limit:
             notes.append(f"{name}: {have}, down from {limit}; lower the limit in {limits_file}")

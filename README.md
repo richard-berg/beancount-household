@@ -6,6 +6,8 @@ Tools for running a household's finances in [Beancount](https://github.com/beanc
 |---|---|
 | `paystub --config paystubs.toml FILE...` | Prints a full entry for each Workday (PDF, XLSX) or Gusto (PDF) pay stub |
 | `check main.beancount` | Finds invalid labels, duplicate imports, card payments booked as spending, uncategorized entries and accounts with no owner |
+| `incomplete main.beancount` | Lists entries that still need a category, details or a clear payee |
+| `bank STEP import.toml` | Brings downloaded bank files into a ledger, joins transfers, and proves balances |
 | `due` | Shows what needs doing next, from one dated list of money owed, credits, offers and deadlines |
 | `scan` | Finds secrets and source documents in the files git would commit |
 | `convert-acemoney EXPORT.xml FOLDER` | Turns an AceMoney XML export into a ledger, then compares balances, share counts and category totals |
@@ -45,7 +47,10 @@ values always fail, even with `--limits`. For example, if you write `anual_fee: 
 | `note`, `tax_line` | account | text |
 | `memo` | posting | text |
 | `owner` | account, transaction, posting | text |
-| `ace_id`, `paystub`, `bank_id` | transaction | text |
+| `paystub`, `accepted` | transaction | text |
+| `ace_id`, `bank_id` | transaction, posting | text |
+| `bank_text` | posting | text |
+| `bank_date` | posting | date |
 | `renews` | account | date |
 | `annual_fee` | account | amount |
 | `business` | transaction, posting | business |
@@ -54,6 +59,33 @@ values always fail, even with `--limits`. For example, if you write `anual_fee: 
 
 An account's labels go on its `open` entry. A transaction and each of its postings can have their own value
 for the same label. The check leaves labels on other kinds of entry, such as `balance` and `note`, alone.
+
+### Reconciled and complete
+
+These are separate questions, and an entry can be one without the other.
+
+**Reconciled (`*`)** means the numbers balance and cross-check. Each account it uses adds up to a balance the bank reported
+on that day or later, and a transfer is matched to both banks' records. To have `check` test this, list the accounts that
+get statements in `household.toml`:
+
+    statements = ["Assets:Bank", "Assets:Investments", "Liabilities"]
+
+It then fails on any `*` entry whose proof is missing, as `reconciled_without_proof`. Entries reconciled in AceMoney aren't
+tested again.
+
+**Complete** means nothing is left to say about it. This is worked out each time, never stored. `incomplete` lists entries
+that are:
+
+| Kind | Meaning |
+|---|---|
+| uncategorized | In an `Uncategorized` account |
+| waiting | In an account under it that says what's missing, such as `Income:Uncategorized:Paycheck` |
+| guessed | The category's own line starts with `!` |
+| missing parts | Lacks something its type needs, from `[parts]` in `household.toml`. A paycheck might need gross pay, taxes and a pay stub |
+| unclear payee | The payee is blank or raw bank text, such as `SQ *SHOP 0042` |
+
+If you'll never finish an entry, add `accepted: "reason"`, and it leaves the list. To make `check` fail when a count goes
+up, set a limit for `waiting_for_details`, `guessed_categories` or `missing_parts`.
 
 ### Household settings
 
@@ -88,6 +120,25 @@ Unknown sections, extra fields and attempts to replace built-in labels fail the 
 | yes/no | `TRUE` or `FALSE` |
 | account | An account opened in the ledger, such as `Expenses:Music` or `"Expenses:Music"` |
 | business | A business key such as `"music"`, or `"none"` even without settings |
+
+## Bank files
+
+`bank` brings files you downloaded into the ledger, in three steps. Each prints what it would change. Add `--write` to do it.
+
+    bank rows import.toml         # add what's missing; put the bank's ID on what's already there
+    bank transfers import.toml    # join the two halves of each transfer
+    bank reconcile import.toml    # add bank balances, then mark the entries that are proven
+
+List your accounts and files in `import.toml`; see [`examples/import.toml`](examples/import.toml). It reads OFX and QFX
+files, and Fidelity's account history CSV. Keep one ledger file for each year, such as `history/2030.beancount`.
+
+- Loading a file twice, or files that overlap, adds nothing twice. Identical purchases on one day stay separate.
+- A row matches an entry with the same amount, up to 6 days apart. Entries the bank's file doesn't have are listed.
+- Two halves join only when they're within 7 days, both read like a payment or transfer, a card payment names the card's
+  bank, and there's only one possible partner. Otherwise it asks. Settle one by adding both bank IDs to `pairs`.
+- A joined entry takes the earlier date. The other side keeps its bank's date and text in `bank_date` and `bank_text`.
+- `reconcile` stops if an account is off by even a cent. A balance that contradicts its own file isn't used.
+- Every other line in the ledger stays as it was. If the result has errors, all the files are put back.
 
 ## What's due
 

@@ -1,5 +1,6 @@
 """Read the businesses and label definitions beside a household's ledger."""
 
+import dataclasses
 import re
 import tomllib
 from dataclasses import dataclass
@@ -19,9 +20,21 @@ class Label:
 
 
 @dataclass(frozen=True)
+class Parts:
+    """What an entry of one type, such as a paycheck, must have before it counts as complete."""
+
+    when: tuple[str, ...]  # applies to entries that use one of these accounts, or an account under one
+    payee: re.Pattern | None  # and whose payee matches this
+    accounts: tuple[str, ...]  # needs each of these accounts, or an account under it
+    label: str | None  # and this label, unless the entry was split by hand in AceMoney
+
+
+@dataclass(frozen=True)
 class Household:
     businesses: dict[str, Business]
     labels: dict[str, Label]
+    parts: dict[str, Parts] = dataclasses.field(default_factory=dict)
+    statements: tuple[str, ...] = ()  # accounts whose provider reports a balance; empty turns the proof check off
 
 
 class SettingsError(ValueError):
@@ -36,9 +49,12 @@ BUILTIN_LABELS = {
     "note": Label(("account",), "text"),
     "memo": Label(("posting",), "text"),
     "owner": Label(("account", "transaction", "posting"), "text"),
-    "ace_id": Label(("transaction",), "text"),
+    "ace_id": Label(("transaction", "posting"), "text"),
     "paystub": Label(("transaction",), "text"),
-    "bank_id": Label(("transaction",), "text"),
+    "bank_id": Label(("transaction", "posting"), "text"),
+    "bank_date": Label(("posting",), "date"),
+    "bank_text": Label(("posting",), "text"),
+    "accepted": Label(("transaction",), "text"),
     "renews": Label(("account",), "date"),
     "annual_fee": Label(("account",), "amount"),
     "tax_line": Label(("account",), "text"),
@@ -94,15 +110,44 @@ def _label(key: str, value) -> Label:
     return Label(tuple(on), kind)
 
 
+def _texts(value, section: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or not value or any(not isinstance(v, str) or not v.strip() for v in value):
+        raise ValueError(f"{section} must be a nonempty list of text")
+    return tuple(value)
+
+
+def _parts(key: str, value, labels: dict[str, Label]) -> Parts:
+    section = f"parts.{key}"
+    fields = _table(value, section)
+    for name in fields:
+        if name not in ("when", "payee", "accounts", "label"):
+            raise ValueError(f"{section}: unknown field {name!r}")
+    if not {"when", "payee"} & set(fields):
+        raise ValueError(f"{section}: needs 'when' or 'payee', to say which entries it covers")
+    pattern, label = fields.get("payee"), fields.get("label")
+    if pattern is not None:
+        try:
+            pattern = re.compile(pattern, re.IGNORECASE)
+        except (re.error, TypeError) as error:
+            raise ValueError(f"{section}.payee isn't a valid pattern: {error}") from error
+    if label is not None and label not in labels:
+        raise ValueError(f"{section}.label: unknown label {label!r}")
+    return Parts(_texts(fields["when"], f"{section}.when") if "when" in fields else (), pattern,
+                 _texts(fields["accounts"], f"{section}.accounts") if "accounts" in fields else (), label)
+
+
 def _parse(settings: dict) -> Household:
     for section in settings:
-        if section not in ("businesses", "labels"):
+        if section not in ("businesses", "labels", "parts", "statements"):
             raise ValueError(f"unknown section {section!r}")
     businesses = _table(settings.get("businesses", {}), "businesses")
     labels = _table(settings.get("labels", {}), "labels")
+    known = BUILTIN_LABELS | {key: _label(key, value) for key, value in labels.items()}
     return Household(
         {key: _business(key, value) for key, value in businesses.items()},
-        BUILTIN_LABELS | {key: _label(key, value) for key, value in labels.items()},
+        known,
+        {key: _parts(key, value, known) for key, value in _table(settings.get("parts", {}), "parts").items()},
+        _texts(settings["statements"], "statements") if "statements" in settings else (),
     )
 
 
