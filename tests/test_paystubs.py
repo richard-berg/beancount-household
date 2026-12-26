@@ -1,6 +1,8 @@
 """All data here is made up."""
 
+from contextlib import nullcontext
 from decimal import Decimal as D
+from types import SimpleNamespace
 
 import openpyxl
 import pytest
@@ -60,3 +62,90 @@ def test_bad_stub_rejected(tmp_path, kw, message):
     (stub,) = read(payslip(tmp_path / "a.xlsx", **kw))
     with pytest.raises(StubError, match=message):
         legs(stub, CONFIG)
+
+
+DATES = "01/01/2030 01/14/2030 01/15/2030"
+ZERO_CURRENT = "Current 0.00 0.00 0.00 0.00 0.00"
+
+
+class WorkdayPage:
+    def __init__(self, *rows):
+        self.rows = ("Acme", "Pay Period Begin Pay Period End Check Date", "Post Tax Deductions", *rows)
+
+    def extract_text(self):
+        return "\n".join(self.rows)
+
+    def extract_words(self, **kwargs):
+        return [{"text": word, "top": i * 10, "x0": j * 80, "x1": j * 80 + 60}
+                for i, row in enumerate(self.rows) for j, word in enumerate(row.split())]
+
+
+def workday_pdfs(monkeypatch, files):
+    def open_pdf(path):
+        return nullcontext(SimpleNamespace(pages=files[path]))
+
+    monkeypatch.setattr("beancount_household.paystubs.pdfplumber.open", open_pdf)
+
+
+def test_workday_pdf_requires_dates(monkeypatch):
+    workday_pdfs(monkeypatch, {"undated.pdf": [WorkdayPage(ZERO_CURRENT)]})
+    with pytest.raises(StubError, match=r"undated\.pdf.*date"):
+        read("undated.pdf")
+
+
+@pytest.mark.parametrize("summary", [
+    "YTD 0.00 0.00 0.00 0.00 0.00",
+    "Current 0.00",
+    "Current . 0.00 0.00 0.00 0.00",
+    "Current 0.00 . 0.00 0.00 0.00",
+    "Current 0.00 0.00 0..00 0.00 0.00",
+    "Current 0.00 0.00 0.00 , 0.00",
+    "Current 0.00 0.00 0.00 0.00 .",
+])
+def test_workday_pdf_requires_current_for_each_paycheck(monkeypatch, summary):
+    workday_pdfs(monkeypatch, {"partial.pdf": [
+        WorkdayPage(DATES, ZERO_CURRENT),
+        WorkdayPage("01/15/2030 01/30/2030 01/31/2030"),
+        WorkdayPage(summary),
+    ]})
+    with pytest.raises(StubError, match=r"partial\.pdf p2.*Current"):
+        read("partial.pdf")
+
+
+def test_workday_pdf_current_after_detail_table(monkeypatch):
+    page = WorkdayPage(DATES, "Earnings", "Description Amount YTD", "Current 10.00 10.00",
+                       "Payment Information", "****1111 10.00 USD", "Current 10.00 0.00 0.00 0.00 10.00")
+    workday_pdfs(monkeypatch, {"balanced.pdf": [page]})
+    (stub,) = read("balanced.pdf")
+    assert stub.current["Earnings"] == {"Current": D("10.00")}
+    assert "Income:Wages  -10.00 USD" in entry(stub, CONFIG)
+
+
+def test_workday_pdf_earnings_cannot_replace_summary(monkeypatch):
+    page = WorkdayPage(DATES, "Earnings", "Description Units Hours Rate Amount YTD", ZERO_CURRENT)
+    workday_pdfs(monkeypatch, {"missing.pdf": [page]})
+    with pytest.raises(StubError, match=r"missing\.pdf p1.*Current"):
+        read("missing.pdf")
+
+
+@pytest.mark.parametrize("deductions", ["100.00 0.00 0.00", "0.00 100.00 0.00", "0.00 0.00 100.00"])
+def test_workday_pdf_rejects_unbalanced_summary(monkeypatch, deductions):
+    workday_pdfs(monkeypatch, {"unbalanced.pdf": [WorkdayPage(DATES, f"Current 0.00 {deductions} 0.00")]})
+    with pytest.raises(StubError, match=r"unbalanced\.pdf p1.*Current.*net"):
+        read("unbalanced.pdf")
+
+
+def test_workday_pdf_checks_later_summary_before_details(monkeypatch):
+    page = WorkdayPage(DATES, ZERO_CURRENT, "Current 0.00 100.00 0.00 0.00 0.00")
+    workday_pdfs(monkeypatch, {"unbalanced.pdf": [page]})
+    with pytest.raises(StubError, match=r"unbalanced\.pdf p1.*Current.*net"):
+        read("unbalanced.pdf")
+
+
+def test_workday_pdf_accepts_explicit_zero_on_continuation(monkeypatch):
+    workday_pdfs(monkeypatch, {"zero.pdf": [WorkdayPage(DATES, "Current and YTD Totals"), WorkdayPage(ZERO_CURRENT)]})
+    (stub,) = read("zero.pdf")
+    assert stub.page == 1
+    assert stub.gross == stub.net == D("0.00")
+    stub.check()
+    assert "Income:Wages  0.00 USD" in entry(stub, CONFIG)
