@@ -23,6 +23,7 @@ import re
 import sqlite3
 import tomllib
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from datetime import date, timedelta
 from decimal import MAX_PREC, InvalidOperation, getcontext, localcontext
 from decimal import Decimal as D
@@ -125,7 +126,7 @@ def to_sqlite(root, path=":memory:"):
         accts = [int(q.get("ID")) for q in x.findall("AccountID")] + [None, None]
         states = [int(q.get("State")) for q in x.findall("TransactionState")] + [None, None]
         tid = ref(x, "TransactionID")
-        put("txn", tid, x.get("Date"), decimal_text(x, "Amount"), decimal_text(x, "TransferAmount"),
+        put("txn", tid, transaction_date(x, tid), decimal_text(x, "Amount"), decimal_text(x, "TransferAmount"),
             int(x.find("TransactionType").get("Type")), accts[0], states[0], accts[1], states[1],
             ref(x, "PayeeID"), ref(x, "CategoryID"), x.get("Comment"), x.get("Number"))
         for n, q in enumerate(x.findall("SplitList/SplitItem")):
@@ -138,6 +139,15 @@ def to_sqlite(root, path=":memory:"):
                 decimal_text(q, "Dividend"), decimal_text(q, "Count"))
     db.commit()
     return db
+
+
+def transaction_date(element, tid):
+    raw = element.get("Date", "")
+    # fromisoformat also accepts compact dates and ISO week dates.
+    with suppress(ValueError):
+        if date.fromisoformat(raw).isoformat() == raw:
+            return raw
+    raise ValueError(f"transaction {tid}: invalid Date, expected a calendar date in YYYY-MM-DD format")
 
 
 def decimal_text(element, attribute):
