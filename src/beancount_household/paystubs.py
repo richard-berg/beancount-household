@@ -39,15 +39,18 @@ class Stub:
     totals: dict = field(default_factory=dict)    # section -> stated current total
     deposits: list = field(default_factory=list)  # (last four digits, amount)
     text: str = ""  # used to recognise the employer
+    summary_totals: dict[str, D] = field(default_factory=dict)  # independent of Workday PDF detail table totals
 
     def total(self, section):
         return sum(self.current.get(section, {}).values(), ZERO)
 
     def check(self):
         bad = []
-        for s, t in self.totals.items():
-            if self.total(s) != t:
-                bad.append(f"{s}: rows {self.total(s)} != stated {t}")
+        for source, totals in (("stated", self.totals), ("Workday Current summary", self.summary_totals)):
+            for section, expected in totals.items():
+                current = self.total(section)
+                if current != expected:
+                    bad.append(f"{section}: rows {current} != {source} {expected}")
         out = sum(self.total(s) for s in ("Employee Taxes", "Pre Tax Deductions", "Post Tax Deductions"))
         if self.gross - out != self.net:
             bad.append(f"gross {self.gross} - withheld {out} != net {self.net}")
@@ -172,7 +175,11 @@ def workday_summary(rows, path, page):
         summary = amounts
     if summary is None:
         raise StubError(f"{path} p{page}: missing Workday Current summary")
-    return num(summary[0]), num(summary[-1])
+    return gross, net, {
+        "Pre Tax Deductions": pre_tax,
+        "Employee Taxes": taxes,
+        "Post Tax Deductions": post_tax,
+    }
 
 
 def workday(path):
@@ -194,7 +201,7 @@ def workday(path):
     for n, rows, date_row, check_date in groups:
         header = "\n".join(text(r) for r in rows[:15])
         s = Stub(path, n, "workday", datetime.strptime(check_date, "%m/%d/%Y").date(), text=header)
-        s.gross, s.net = workday_summary(rows[date_row + 1:], path, n)
+        s.gross, s.net, s.summary_totals = workday_summary(rows[date_row + 1:], path, n)
         for r in rows[date_row:]:
             m = re.search(r"\*{4,}(\d{4}) (?:([\d,]+\.\d\d) USD|([\d,]+\.\d\d))", text(r))
             if m:

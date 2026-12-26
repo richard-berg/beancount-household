@@ -97,6 +97,13 @@ def test_check_rejects_invalid_limit(tmp_path, capsys, value):
     assert "note:" not in got.out
 
 
+def workday_401k_page(deductions):
+    return WorkdayPage(DATES, f"Current 1,000.00 {deductions} 900.00",
+                       "Earnings", "Description Amount YTD", "Current 1,000.00 1,000.00",
+                       "Pre Tax Deductions", "Description Amount YTD", "401k 100.00 100.00",
+                       "Payment Information", "****1111 900.00 USD")
+
+
 @pytest.mark.parametrize("bad_page, problem", [
     (WorkdayPage(ZERO_CURRENT), "date row"),
     (WorkdayPage(DATES), "Current"),
@@ -104,15 +111,13 @@ def test_check_rejects_invalid_limit(tmp_path, capsys, value):
     (WorkdayPage(DATES, "Current 0.00 . 0.00 0.00 0.00"), "Current"),
     (WorkdayPage(DATES, "Current . 0.00 0.00 0.00 0.00"), "Current"),
     (WorkdayPage(DATES, "Current 0.00 100.00 0.00 0.00 0.00"), "net"),
-], ids=["undated", "missing", "only-in-earnings", "malformed-deduction", "malformed-gross", "unbalanced"])
+    (workday_401k_page("0.00 100.00 0.00"), "Employee Taxes"),
+], ids=["undated", "missing", "only-in-earnings", "malformed-deduction", "malformed-gross", "unbalanced", "misclassified"])
 def test_paystub_rejects_incomplete_workday_pdf_and_prints_only_valid_file(monkeypatch, capsys, bad_page, problem):
     config = Path(__file__).parent.parent / "examples" / "paystubs.toml"
     mock_pdfs(monkeypatch, {
         "bad.pdf": [bad_page],
-        "good.pdf": [WorkdayPage(DATES, "Current 1,000.00 100.00 0.00 0.00 900.00",
-                                 "Earnings", "Description Amount YTD", "Current 1,000.00 1,000.00",
-                                 "Pre Tax Deductions", "Description Amount YTD", "401k 100.00 100.00",
-                                 "Payment Information", "****1111 900.00 USD")],
+        "good.pdf": [workday_401k_page("100.00 0.00 0.00")],
     })
     status = cli.main(["paystub", "--config", str(config), "bad.pdf", "good.pdf"])
     got = capsys.readouterr()
