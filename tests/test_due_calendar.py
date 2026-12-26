@@ -86,6 +86,10 @@ def test_unconfirmed_date_is_marked():
     ("spend $1,234.56, then wait", "spend [amount], then wait"),
     ("pay US$ 70 or $3k", "pay [amount] or [amount]"),
     ("pay 75 dollars", "pay [amount]"),
+    ("pay 75 USD", "pay [amount]"),
+    ("pay USD 75", "pay [amount]"),
+    ("pay USD 1,200.50, then wait", "pay [amount], then wait"),
+    ("USD 2030-03-15, card #1111", "USD 2030-03-15, card #1111"),
     ("pay 12.34.", "pay [amount]."),
     ("pay 1,234", "pay [amount]"),
     ("pay 5k", "pay [amount]"),
@@ -96,6 +100,19 @@ def test_unconfirmed_date_is_marked():
 def test_amounts_stay_out(text, expected):
     thing = item(step(type="hold until", held="5000"), name="Plan")
     assert due_calendar.hide_amounts(thing, text) == expected
+
+
+def test_currency_first_usd_is_hidden_except_in_the_source():
+    source = "Acme terms: USD 75 after spending USD 1,200.50"
+    thing = item(step(text="spend USD 1,200.50"),
+                 step(2, "2030-03-15", after=1, text="check USD 75 credit for USD 1,200.50 spent on card #1111"),
+                 name="Acme USD 75 credit", source=source)
+    event = events(export(thing)[0])["thing-1"]
+    assert event["SUMMARY"] == "Acme [amount] credit: do by, spend [amount]"
+    assert event["DESCRIPTION"].splitlines()[1:] == [
+        "Then: check [amount] credit for [amount] spent on card #1111, do by 2030-03-15",
+        f"Source: {source}",
+    ]
 
 
 def test_recorded_amounts_never_reach_the_file():
