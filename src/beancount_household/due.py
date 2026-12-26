@@ -331,7 +331,7 @@ def next_period(item, skipped=None):
 def previous_period(item, number):
     """Undo next_period, leaving one step not done."""
     past = {s["id"]: s for s in item["history"][-1]["steps"]}
-    if set(past) != {s["id"] for s in item["steps"]} or any("done" in s or "progress" in s for s in item["steps"]):
+    if _period_changed(item, past):
         raise DueError(f"{item['name']}: can't go back a period, because this one has already changed")
     for step in item["steps"]:
         step.pop("day", None)
@@ -340,6 +340,19 @@ def previous_period(item, number):
     item["history"].pop()
     if not item["history"]:
         del item["history"]
+
+
+def _period_changed(item, past):
+    if "repeats" not in item or set(past) != {s["id"] for s in item["steps"]}:
+        return True
+    for step in item["steps"]:
+        if "done" in step or "progress" in step:
+            return True
+        expected = past[step["id"]].copy()
+        _move(expected, REPEATS[item["repeats"]])
+        if step["date"] != expected["date"] or step.get("day") != expected.get("day"):
+            return True
+    return False
 
 
 def _move(step, months):

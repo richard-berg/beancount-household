@@ -330,8 +330,9 @@ def test_finishing_a_period_brings_up_the_next_when_it_starts(run, on):
     assert sections(out) == {"Next 60 days": ["credit 1"]} and "repeats quarterly" in out
 
 
-def test_done_by_mistake_goes_back_a_period(run):
-    run("add", "Bill", "do-by", "2030-02-15", "pay it", "--owner", "Sam", "--repeats", "monthly", "--target", "90", "--kind", "credit")
+@pytest.mark.parametrize("date", ["2030-02-15", "2030-01-31"])
+def test_done_by_mistake_goes_back_a_period(run, date):
+    run("add", "Bill", "do-by", date, "pay it", "--owner", "Sam", "--repeats", "monthly", "--target", "90", "--kind", "credit")
     run("progress", "bill", "40")
     before = Path("due.json").read_bytes()
     run("done", "bill", "1")
@@ -341,6 +342,22 @@ def test_done_by_mistake_goes_back_a_period(run):
     run("done", "bill", "1")
     run("progress", "bill", "5")
     assert "already changed" in run("change", "bill", "1", "--not-done")[2]
+
+
+@pytest.mark.parametrize("start, next_date, change", [
+    ("2030-02-15", "2030-03-15", ["1", "--date", "2030-03-20"]),
+    ("2030-01-31", "2030-02-28", ["1", "--month-end", "no"]),
+    ("2030-02-15", "2030-03-15", ["--repeats", "none"]),
+])
+def test_undo_preserves_edits_to_the_next_period(run, start, next_date, change):
+    assert run("add", "Acme", "do-by", start, "pay it", "--owner", "Sam", "--repeats", "monthly")[0] == 0
+    assert run("done", "acme", "1")[0] == 0
+    assert due.load("due.json")["items"][0]["steps"][0]["date"] == next_date
+    assert run("change", "acme", *change)[0] == 0
+    before = Path("due.json").read_bytes()
+    code, _, err = run("change", "acme", "1", "--not-done")
+    assert code == 1 and "already changed" in err
+    assert Path("due.json").read_bytes() == before
 
 
 def test_catching_up_after_months_away(run, on):
