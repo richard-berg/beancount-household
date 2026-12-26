@@ -269,6 +269,8 @@ def workday_xlsx(path):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         sheet = openpyxl.load_workbook(path, data_only=True).worksheets[0]
+    required = {"Payslip Information", "Current and YTD Totals", "Earnings", "Payment Information"}
+    recognized = required | {"Company Information", *SECTIONS}
     found: dict = {}
     title, header = None, None
     for row in sheet.iter_rows(values_only=True):
@@ -277,14 +279,19 @@ def workday_xlsx(path):
             cells.pop()
         if not cells:
             continue
-        if len(cells) == 1 and isinstance(cells[0], str) and (header is None or found.get(title) or title is None):
-            title, header = cells[0], None
-        elif header is None:
+        if len(cells) == 1 and isinstance(cells[0], str):
+            name = cells[0]
+            if name in recognized and name in found:
+                raise StubError(f"{path}: duplicate Workday section {name}")
+            if header is None or found.get(title) or title is None:
+                title, header = name, None
+                continue
+        if header is None:
             header = cells
             found[title] = []
         else:
             found[title].append(dict(zip(header, cells, strict=False)))
-    missing = {"Payslip Information", "Current and YTD Totals", "Earnings", "Payment Information"} - set(found)
+    missing = required - set(found)
     if missing:
         raise StubError(f"{path}: incomplete Workday export, no {', '.join(sorted(missing))}; download it again")
 
