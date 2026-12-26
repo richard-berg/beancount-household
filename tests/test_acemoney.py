@@ -89,6 +89,15 @@ def test_unsupported_type_changes_no_file(tmp_path, kind, investment, comment, c
 <T Date="2030-01-02" Amount="10"><TransactionID ID="1"/><TransactionType Type="1"/><AccountID ID="1"/></T>
 <T Date="2031-01-02" Amount="0" Comment="{comment}"><TransactionID ID="42"/><TransactionType Type="{kind}"/>
 <AccountID ID="3"/>{investment}</T>''')
+    message = assert_rejected_without_changes(tmp_path, xml).lower()
+    assert "transaction" in message
+    assert "type" in message
+    assert category in message
+    assert re.search(r"\b42\b", message)
+    assert re.search(r"\b99\b", message)
+
+
+def assert_rejected_without_changes(tmp_path, xml):
     out = tmp_path / "ledger"
     (out / "history").mkdir(parents=True)
     for name in ("accounts.beancount", "commodities.beancount", "acemoney-rules.tsv", "history/2030.beancount"):
@@ -102,12 +111,36 @@ def test_unsupported_type_changes_no_file(tmp_path, kind, investment, comment, c
         db = load(tmp_path, xml)
         acemoney.write(db, out)
     assert snapshot() == before
-    message = str(exc.value).lower()
-    assert "transaction" in message
-    assert "type" in message
-    assert category in message
-    assert re.search(r"\b42\b", message)
-    assert re.search(r"\b99\b", message)
+    return str(exc.value)
+
+
+@pytest.mark.parametrize("date_attr", [
+    "", 'Date=""', 'Date="2031-2-01"', 'Date="20310102"', 'Date="2031-W01-2"', 'Date="2030-02-30"',
+])
+def test_invalid_transaction_date_changes_no_file(tmp_path, date_attr):
+    xml = XML_TEMPLATE.format(initial="0", transactions=f'''
+<T Date="2030-01-02" Amount="10"><TransactionID ID="1"/><TransactionType Type="1"/><AccountID ID="1"/></T>
+<T {date_attr} Amount="10"><TransactionID ID="42"/><TransactionType Type="1"/><AccountID ID="1"/></T>''')
+    message = assert_rejected_without_changes(tmp_path, xml)
+    assert "transaction 42" in message
+    assert "Date" in message
+    assert "YYYY-MM-DD" in message
+
+
+def test_invalid_transaction_date_without_ids_reports_position(tmp_path):
+    xml = XML_TEMPLATE.format(initial="0", transactions='''
+<T Date="2030-01-02" Amount="10"><TransactionType Type="1"/><AccountID ID="1"/></T>
+<T Date="2030-02-30" Amount="10"><TransactionType Type="1"/><AccountID ID="1"/></T>''')
+    message = assert_rejected_without_changes(tmp_path, xml)
+    assert "transaction at position 2" in message
+    assert "Date" in message
+    assert "YYYY-MM-DD" in message
+
+
+def test_transaction_on_leap_day(tmp_path):
+    db, main = convert(tmp_path, XML.replace('Date="2031-02-02"', 'Date="2032-02-29"'))
+    assert "2032-02-29 " in (tmp_path / "history" / "2032.beancount").read_text()
+    assert acemoney.verify(db, main)[0] == []
 
 
 def test_verify_notices_changes(tmp_path):
