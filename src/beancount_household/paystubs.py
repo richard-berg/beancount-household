@@ -16,6 +16,8 @@ import pdfplumber
 
 ZERO = D(0)
 NUM = re.compile(r"^-?\$?\(?[\d,]+\.\d+\)?$")
+WORKDAY_DATES = re.compile(r"\d\d/\d\d/\d{4} \d\d/\d\d/\d{4} (\d\d/\d\d/\d{4})")
+WORKDAY_AMOUNT = re.compile(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?|\.\d+")
 SECTIONS = ("Earnings", "Employee Taxes", "Pre Tax Deductions", "Post Tax Deductions",
             "Employer Paid Benefits", "Taxable Wages")
 
@@ -81,6 +83,18 @@ def add(d, k, v):
         d[k] = d.get(k, ZERO) + v
 
 
+def table_boundary(row):
+    """Return column starts for a new detail table, [] at its end, or None for other rows."""
+    heads = [i for i, w in enumerate(row) if w["text"] == "Description"]
+    if heads and any(w["text"] == "YTD" for w in row):
+        return heads
+    # A row with amounts is a detail, such as an earning called "Absences".
+    heading = re.match(r"(Federal State|Withholding|Payment Information|Absences|Current and YTD Totals)", text(row))
+    if heads or (heading and not any(NUM.match(w["text"]) for w in row)):
+        return []
+    return None
+
+
 def tables(rows):
     """Return (section, description, amount, ytd) rows from Workday tables.
 
@@ -92,8 +106,8 @@ def tables(rows):
     active: list[tuple] = []
     titles: list[dict] = []
     for r in rows:
-        heads = [i for i, w in enumerate(r) if w["text"] == "Description"]
-        if heads and any(w["text"] == "YTD" for w in r):
+        heads = table_boundary(r)
+        if heads:
             active = []
             wide = len(heads) == 1
             for n, i in enumerate(heads):
@@ -107,7 +121,7 @@ def tables(rows):
                 active.append((sec, x0, x1, col.get("Amount"), col["YTD"], wide))
             continue
         titles = r
-        if heads or re.match(r"(Federal State|Withholding|Payment Information|Absences)", text(r)):
+        if heads is not None:
             active = []
             continue
         for sec, x0, x1, xa, xy, wide in active:
@@ -135,34 +149,56 @@ def tables(rows):
     return found
 
 
+def workday_summary(rows, path, page):
+    summary = None
+    in_table = False
+    for r in rows:
+        # In the detail tables, "Current" can be an earnings description.
+        heads = table_boundary(r)
+        if heads is not None:
+            in_table = bool(heads)
+            continue
+        if in_table or not re.match(r"Current [\d,.]", text(r)):
+            continue
+        amounts = text(r).split()[1:]
+        if len(amounts) != 5 or not all(WORKDAY_AMOUNT.fullmatch(a) for a in amounts):
+            raise StubError(f"{path} p{page}: invalid Workday Current summary (expected five amounts)")
+        gross, pre_tax, taxes, post_tax, net = map(num, amounts)
+        withheld = pre_tax + taxes + post_tax
+        if gross - withheld != net:
+            raise StubError(f"{path} p{page}: Workday Current summary: gross {gross} - withheld {withheld} != net {net}")
+        if summary and summary != amounts:
+            raise StubError(f"{path} p{page}: two different Workday Current summaries, {' '.join(summary)} and {' '.join(amounts)}")
+        summary = amounts
+    if summary is None:
+        raise StubError(f"{path} p{page}: missing Workday Current summary")
+    return num(summary[0]), num(summary[-1])
+
+
 def workday(path):
     out = []
     with pdfplumber.open(path) as pdf:
         pages = [lines(p) for p in pdf.pages]
     groups = []
     for n, rows in enumerate(pages, 1):
-        if any(re.search(r"\d\d/\d\d/\d{4} \d\d/\d\d/\d{4} \d\d/\d\d/\d{4}", text(r)) for r in rows):
-            groups.append((n, list(rows)))
-        elif groups:
-            groups[-1][1].extend(rows)
-    for n, rows in groups:
-        s = None
-        header = "\n".join(text(r) for r in rows[:15])
-        for r in rows:
-            t = text(r)
-            m = re.search(r"\d\d/\d\d/\d{4} \d\d/\d\d/\d{4} (\d\d/\d\d/\d{4})", t)
-            if m and not s:
-                s = Stub(path, n, "workday", datetime.strptime(m[1], "%m/%d/%Y").date(), text=header)
-            if s is None:
-                continue
-            m = re.match(r"Current ([\d,.]+) [\d,.]+ [\d,.]+ [\d,.]+ ([\d,.]+)$", t)
+        for i, r in enumerate(rows):
+            m = WORKDAY_DATES.search(text(r))
             if m:
-                s.gross, s.net = num(m[1]), num(m[2])
-            m = re.search(r"\*{4,}(\d{4}) (?:([\d,]+\.\d\d) USD|([\d,]+\.\d\d))", t)
+                groups.append((n, rows, i, m[1]))
+                break
+        else:
+            if groups:
+                groups[-1][1].extend(rows)
+    if not groups:
+        raise StubError(f"{path}: no Workday paycheck date row found (pay period begin, end and check date)")
+    for n, rows, date_row, check_date in groups:
+        header = "\n".join(text(r) for r in rows[:15])
+        s = Stub(path, n, "workday", datetime.strptime(check_date, "%m/%d/%Y").date(), text=header)
+        s.gross, s.net = workday_summary(rows[date_row + 1:], path, n)
+        for r in rows[date_row:]:
+            m = re.search(r"\*{4,}(\d{4}) (?:([\d,]+\.\d\d) USD|([\d,]+\.\d\d))", text(r))
             if m:
                 s.deposits.append((m[1], num(m[2] or m[3])))
-        if s is None:
-            continue
         for sec, label, a, y in tables(rows):
             if label in ("Total:",) + SECTIONS:
                 if a is not None:
