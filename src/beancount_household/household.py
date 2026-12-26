@@ -6,6 +6,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from beancount.core import account
+
 
 @dataclass(frozen=True)
 class Business:
@@ -35,6 +37,7 @@ class Household:
     labels: dict[str, Label]
     parts: dict[str, Parts] = dataclasses.field(default_factory=dict)
     statements: tuple[str, ...] = ()  # accounts whose provider reports a balance; empty turns the proof check off
+    owed_account: str | None = None  # where `due shared` puts what others owe
 
 
 class SettingsError(ValueError):
@@ -144,8 +147,11 @@ def _parts(key: str, value, labels: dict[str, Label]) -> Parts:
 
 def _parse(settings: dict) -> Household:
     for section in settings:
-        if section not in ("businesses", "labels", "parts", "statements"):
+        if section not in ("businesses", "labels", "parts", "statements", "owed_account"):
             raise ValueError(f"unknown section {section!r}")
+    owed = settings.get("owed_account")
+    if owed is not None and not (isinstance(owed, str) and owed.startswith("Assets:") and account.is_valid(owed)):
+        raise ValueError("owed_account must be an account under Assets:, such as \"Assets:Owed\"")
     businesses = _table(settings.get("businesses", {}), "businesses")
     labels = _table(settings.get("labels", {}), "labels")
     known = BUILTIN_LABELS | {key: _label(key, value) for key, value in labels.items()}
@@ -154,6 +160,7 @@ def _parse(settings: dict) -> Household:
         known,
         {key: _parts(key, value, known) for key, value in _table(settings.get("parts", {}), "parts").items()},
         _texts(settings["statements"], "statements") if "statements" in settings else (),
+        owed,
     )
 
 

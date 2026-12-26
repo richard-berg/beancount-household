@@ -1,6 +1,7 @@
 {
   "version": 1,
   "monthly_spending": "2500",
+  "ledger": "shared/main.beancount",
   "items": [
     {
       "id": "acme-bank-bonus",
@@ -114,8 +115,28 @@
           "date": "2030-04-30",
           "target": "3000",
           "kind": "spending",
-          "progress": "1200",
-          "progress_on": "2030-02-05"
+          "counts_account": "Liabilities:Cards:Example5",
+          "counts_from": "2030-01-15",
+          "progress": "250",
+          "progress_on": "2030-02-04"
+        }
+      ]
+    },
+    {
+      "id": "dinner-for-three",
+      "name": "Dinner for three",
+      "owner": "Sam",
+      "group": "Friends",
+      "link": "dinner-for-three",
+      "account": "Assets:Owed",
+      "state": "waiting",
+      "waiting_on": "Pat, Kim",
+      "steps": [
+        {
+          "id": 1,
+          "type": "expect by",
+          "text": "shares paid back",
+          "date": "2030-03-01"
         }
       ]
     }

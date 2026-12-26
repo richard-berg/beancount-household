@@ -1,0 +1,12 @@
+; A small made-up ledger that goes with examples/due.json.
+
+2030-01-01 open Assets:Checking USD
+  owner: "Sam"
+2030-01-01 open Assets:Owed USD
+  owner: "Sam"
+2030-01-01 open Liabilities:Cards:Example5 USD
+  owner: "Pat"
+2030-01-01 open Expenses:Dining USD
+2030-01-01 open Expenses:Groceries USD
+
+include "history/*.beancount"

@@ -5,11 +5,10 @@ import re
 from datetime import date
 from decimal import Decimal
 
-from beancount.core import getters
-
 from . import due, household
 from .bank_import import MATCH_DAYS
 from .ledger_edit import Ledger, money
+from .ledger_edit import quote_exact as _quote
 
 QUESTIONS = {
     "date": "Date (YYYY-MM-DD)", "amount": "Amount (USD)", "payee": "Payee", "source": "Paid from (account)",
@@ -36,11 +35,8 @@ def run(args) -> list[str]:
     if given["business"] not in household.load(path, args.settings).businesses:
         raise ValueError(f"no business called {given['business']!r} in the household settings")
     ledger = Ledger(path)
-    accounts = getters.get_account_open_close(ledger.entries)
     for account in (given["source"], given["category"]):
-        opened, closed = accounts.get(account, (None, None))
-        if not opened or opened.date > day or (closed and closed.date < day):
-            raise ValueError(f"{account} isn't open on {day}")
+        ledger.require_open(account, day)
 
     lines = [
         f"{day} ! {_quote(given['payee'])} {_quote(given['purpose'])}",
@@ -51,11 +47,7 @@ def run(args) -> list[str]:
         *([f"    receipt: {_quote(given['receipt'])}"] if given["receipt"] else []),
         f"    added: {today}",
     ]
-    similar = [
-        f"note: {t.meta['filename']}:{t.meta['lineno']} already takes {money(amount)} from this account on {t.date}. "
-        "If that's this purchase, keep only one" for t in ledger.transactions
-        if abs((t.date - day).days) <= MATCH_DAYS and any(p.account == given["source"] and p.units.number == -amount for p in t.postings)
-    ]
+    similar = ledger.similar(given["source"], -amount, day, MATCH_DAYS)
     ledger.insert(day, "\n".join(lines))
     changed, = ledger.render()
     ledger.write()
@@ -76,8 +68,3 @@ def _details(args) -> dict[str, str]:
         if len(value.splitlines()) > 1:
             raise ValueError(f"{QUESTIONS[key]} must be on one line")
     return {key: value.strip() for key, value in given.items()}
-
-
-def _quote(text: str) -> str:
-    """Keep the text exactly as typed, unlike ledger_edit.quote, which swaps quotes and backslashes."""
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'

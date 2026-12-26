@@ -1,0 +1,24 @@
+2030-02-01 ! "Acme Diner" "Dinner for three" ^dinner-for-three
+  Liabilities:Cards:Example5  -120.00 USD
+  Expenses:Dining               40.00 USD
+  Assets:Owed                   40.00 USD
+    from: "Pat"
+  Assets:Owed                   40.00 USD
+    from: "Kim"
+
+2030-02-03 * "Acme Market" "Groceries"
+  Liabilities:Cards:Example5  -200.00 USD
+  Expenses:Groceries           200.00 USD
+
+2030-02-05 * "Acme Market" "Returned something"
+  Liabilities:Cards:Example5    30.00 USD
+  Expenses:Groceries           -30.00 USD
+
+2030-02-06 ! "Pat" "Dinner for three" ^dinner-for-three
+  Assets:Checking               25.00 USD
+  Assets:Owed                  -25.00 USD
+    from: "Pat"
+
+2030-02-07 * "Card payment" ""
+  Liabilities:Cards:Example5   150.00 USD
+  Assets:Checking             -150.00 USD
