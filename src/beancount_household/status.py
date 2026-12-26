@@ -89,6 +89,8 @@ class Proof:
         AceMoney kept no bank IDs. A side it had reconciled counts as proven. A side it hadn't still needs a bank
         balance, and in a transfer it needs its own imported line, kept as an `ace_id` on the posting.
         """
+        if "estimated" in txn.meta:
+            return ["an estimate, not a record"]  # the account can still add up when the amount or date is a guess
         out = []
         old = "ace_id" in txn.meta
         accounts = {p.account for p in txn.postings if own(p) and under(p.account, *self.statements)}
@@ -108,4 +110,4 @@ class Proof:
 
     def checkable(self, txn) -> bool:
         """Entries reconciled in AceMoney have nothing to check again, unless a bank record was added since."""
-        return "ace_id" not in txn.meta or any("bank_id" in p.meta for p in txn.postings)
+        return "ace_id" not in txn.meta or "estimated" in txn.meta or any("bank_id" in p.meta for p in txn.postings)
