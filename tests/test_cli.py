@@ -8,6 +8,8 @@ from test_paystubs import DATES, EARNINGS, ZERO_CURRENT, WorkdayPage, payslip, w
 
 from beancount_household import cli
 
+MAIN = 'include "accounts.beancount"\ninclude "commodities.beancount"\ninclude "history/*.beancount"\n'
+
 
 def test_convert_and_verify(tmp_path, capsys):
     xml, out = tmp_path / "a.xml", tmp_path / "ledger"
@@ -16,15 +18,48 @@ def test_convert_and_verify(tmp_path, capsys):
     with pytest.raises(SystemExit):  # no main.beancount yet
         cli.main(["convert-acemoney", str(xml), str(out)])
     main = out / "main.beancount"
-    main.write_text('include "accounts.beancount"\ninclude "commodities.beancount"\ninclude "history/*.beancount"\n')
+    main.write_text(MAIN)
     assert cli.main(["convert-acemoney", str(xml), str(out)]) == 0
     assert "0 problems" in capsys.readouterr().out
     with pytest.raises(SystemExit):  # refuses to overwrite
         cli.main(["convert-acemoney", str(xml), str(out)])
+    assert "history" in capsys.readouterr().err
     assert cli.main(["convert-acemoney", str(xml), str(out), "--force"]) == 0
     year = out / "history" / "2030.beancount"
     year.write_text(year.read_text().replace("20.50", "20.51"))
     assert cli.main(["verify-acemoney", str(xml), str(main)]) == 1
+
+
+@pytest.mark.parametrize("filename,expected", [
+    ("accounts.beancount", b"open Assets:Bank:Bank"),
+    ("commodities.beancount", b"commodity ACM"),
+    ("acemoney-rules.tsv", b"SHOP\tShop\tFood"),
+])
+@pytest.mark.parametrize("has_history", [False, True], ids=["absent-history", "empty-history"])
+def test_convert_protects_existing_output(tmp_path, capsys, filename, expected, has_history):
+    xml, out = tmp_path / "a.xml", tmp_path / "ledger"
+    xml.write_text(XML, encoding="cp1252")
+    out.mkdir()
+    (out / "main.beancount").write_text(MAIN)
+    if has_history:
+        (out / "history").mkdir()
+    target = out / filename
+    target.write_bytes(b"; Acme manual edits\r\n")
+    args = ["convert-acemoney", str(xml), str(out), "--db", str(tmp_path / "export.db")]
+
+    def snapshot():
+        return {p: p.read_bytes() if p.is_file() else None for p in tmp_path.rglob("*")}
+
+    before = snapshot()
+    with pytest.raises(SystemExit) as exc:
+        cli.main(args)
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert filename in err and "--force" in err
+    assert snapshot() == before
+
+    assert cli.main([*args, "--force"]) == 0
+    assert expected in target.read_bytes()
 
 
 def test_paystub_reports_bad_files_and_keeps_going(tmp_path, capsys):

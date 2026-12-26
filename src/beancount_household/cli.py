@@ -80,8 +80,13 @@ def convert(ap, args):
         history, ledger = out / "history", out / "main.beancount"
         if not ledger.exists():
             ap.error(f"{ledger} doesn't exist; create it first, see the README")
-        if history.exists() and any(history.iterdir()) and not args.force:
-            ap.error(f"{history} already has files; use --force to overwrite them")
+        if not args.force:
+            if history.exists() and any(history.iterdir()):
+                ap.error(f"{history} already has files; use --force to overwrite them")
+            for name in ("accounts.beancount", "commodities.beancount", "acemoney-rules.tsv"):
+                path = out / name
+                if path.exists() or path.is_symlink():
+                    ap.error(f"{path} already exists; use --force to overwrite it")
         db = acemoney.to_sqlite(acemoney.read_xml(args.xml), args.db)
         print(f"wrote {acemoney.write(db, out, config)} transactions")
     else:
