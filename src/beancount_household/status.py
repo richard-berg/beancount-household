@@ -13,6 +13,7 @@ from datetime import date
 
 from beancount.core import data
 
+from . import loans
 from .household import Household, Parts
 
 # "reads like a transfer": money moving between accounts, not a purchase
@@ -77,6 +78,7 @@ class Proof:
 
     def __init__(self, entries, settings: Household):
         self.statements = settings.statements
+        self.loans = loans.accounts(entries)
         self.through: dict[tuple[str, str], date] = {}
         for e in entries:
             if isinstance(e, data.Balance):
@@ -88,6 +90,9 @@ class Proof:
 
         AceMoney kept no bank IDs. A side it had reconciled counts as proven. A side it hadn't still needs a bank
         balance, and in a transfer it needs its own imported line, kept as an `ace_id` on the posting.
+
+        A lender lists few payments one by one, so for a loan with terms its balance is enough: one wrong or missing
+        payment would put it off.
         """
         if "estimated" in txn.meta:
             return ["an estimate, not a record"]  # the account can still add up when the amount or date is a guess
@@ -102,7 +107,7 @@ class Proof:
             covered = self.through.get((p.account, p.units.currency))
             if covered is None or covered <= max(txn.date, p.meta.get("bank_date", txn.date)):
                 out.append(f"no bank balance for {p.account} after this entry")
-            if len(banks) > 1 and p.account in banks and not {"bank_id", "ace_id"} & set(p.meta):
+            if len(banks) > 1 and p.account in banks - self.loans and not {"bank_id", "ace_id"} & set(p.meta):
                 out.append(f"not matched to a record from {p.account}")
         if len(banks) < 2 and any(p.account.endswith(":Uncategorized") for p in txn.postings) and TRANSFER_WORDS.search(text(txn)):
             out.append("reads like a transfer, but only one side is here")

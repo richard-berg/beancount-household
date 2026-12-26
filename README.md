@@ -66,7 +66,9 @@ values always fail, even with `--limits`. For example, if you write `anual_fee: 
 | `bank_text` | posting | text |
 | `bank_date` | posting | date |
 | `renews` | account | date |
-| `annual_fee` | account | amount |
+| `annual_fee`, `loan_payment` | account | amount |
+| `loan_rate` | account | number |
+| `loan_waiting`, `loan_interest`, `loan_escrow` | account | account |
 | `business` | transaction, posting | business |
 | `purpose`, `receipt`, `client`, `from` | transaction, posting | text |
 | `added` | transaction, posting | date |
@@ -140,10 +142,11 @@ Unknown sections, extra fields and attempts to replace built-in labels fail the 
 
 ## Bank files
 
-`bank` brings files you downloaded into the ledger, in three steps. Each prints what it would change. Add `--write` to do it.
+`bank` brings files you downloaded into the ledger, in four steps. Each prints what it would change. Add `--write` to do it.
 
     bank rows import.toml         # add what's missing; put the bank's ID on what's already there
     bank transfers import.toml    # join the two halves of each transfer
+    bank loans import.toml        # split loan payments into principal, interest and escrow
     bank reconcile import.toml    # add bank balances, then mark the entries that are proven
 
 List your accounts and files in `import.toml`; see [`examples/import.toml`](examples/import.toml). It reads OFX and QFX
@@ -155,7 +158,31 @@ files, and Fidelity's account history CSV. Keep one ledger file for each year, s
   bank, and there's only one possible partner. Otherwise it asks. Settle one by adding both bank IDs to `pairs`.
 - A joined entry takes the earlier date. The other side keeps its bank's date and text in `bank_date` and `bank_text`.
 - `reconcile` stops if an account is off by even a cent. A balance that contradicts its own file isn't used.
+- `reconcile` also takes a balance with no files, for a lender that only sends statements. See the example.
 - Every other line in the ledger stays as it was. If the result has errors, all the files are put back.
+
+### Loan payments
+
+Put a loan's terms on its `open` entry, and `bank loans` splits each monthly payment:
+
+    2030-01-15 open Liabilities:Loans:Home
+      loan_rate: 6                 ; percent a year
+      loan_payment: 1000.00 USD    ; principal and interest, without escrow
+      loan_waiting: "Expenses:Uncategorized:Mortgage"
+      loan_interest: "Expenses:Interest"
+      loan_escrow: "Assets:Escrow"
+
+Add a `[[place]]` in `import.toml` that sends the payments to the `loan_waiting` account. Each loan needs its own. Leave out
+`loan_escrow` if there isn't any.
+
+- Interest is what's owed times the monthly rate, rounded to nine decimals and then to the cent. Anything paid beyond
+  `loan_payment` is escrow, so a new escrow amount needs no setting. It prints a note when escrow changes.
+- It asks, and leaves that payment and later ones alone, when payments aren't 20 to 45 days apart, when one is short or the
+  last, or when escrow changes by over 10% of the regular payment. That could be extra principal. Split that one by hand
+  and run it again.
+- A split is a calculation, so it stays `!` until the lender reports a balance for the loan and its escrow. Add them to
+  `import.toml` when a statement comes. A wrong split or a missed payment would make them fail.
+- Interest earned and bills paid inside the escrow account aren't in your bank's files. Enter those from the lender's papers.
 
 ## What's due
 

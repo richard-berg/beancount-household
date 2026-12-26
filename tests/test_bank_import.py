@@ -544,5 +544,5 @@ def test_command_reports_a_problem_without_a_traceback(home, capsys):
 
 
 def test_example_settings_load():
-    assert len(bank_import.load_config("examples/import.toml").accounts) == 3
+    assert len(bank_import.load_config("examples/import.toml").accounts) == 4
     assert set(household.load("x", "examples/household.toml").parts) == {"paycheck", "service"}
