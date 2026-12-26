@@ -77,6 +77,26 @@ def test_refuses_logins_in_kept_text_without_showing_them(tmp_path, capsys, old,
     assert where in out
 
 
+@pytest.mark.parametrize("invalid", ["2030-02-30", "20300103"])
+@pytest.mark.parametrize("force", [False, True])
+def test_invalid_transaction_date_leaves_copy_untouched(tmp_path, capsys, invalid, force):
+    raw = export(tmp_path, EXTRA.replace('Date="2030-01-03"', f'Date="{invalid}"'))
+    copy = tmp_path / "copy.xml.gz"
+    args = ["sanitize-acemoney", str(raw), str(copy)]
+    if force:
+        copy.write_bytes(b"Acme previous copy\r\n")
+        args.append("--force")
+
+    assert cli.main(args) == 1
+    out, err = capsys.readouterr()
+    assert "PROBLEM" in err and "transaction 2" in err and "Date" in err
+    assert invalid not in out + err
+    if force:
+        assert copy.read_bytes() == b"Acme previous copy\r\n"
+    else:
+        assert not copy.exists()
+
+
 def test_ordinary_text_is_not_mistaken_for_a_login(tmp_path):
     raw = export(tmp_path, XML.replace('Name="Shop"', 'Name="Secret Garden, pin cushions, hunter22"'))
     acemoney_sanitize.write(raw, tmp_path / "copy.xml")
