@@ -444,6 +444,26 @@ def test_warning_when_targets_need_more_than_the_monthly_amount(run):
     assert "monthly_spending" not in due.load("due.json")
 
 
+@pytest.mark.parametrize(("amount", "limit", "expected"), [
+    ("1800", "300", None),
+    ("1800", "299.99", "Warning: spending targets need $300 in the next 30 days, over your $299.99: Acme"),
+    ("1800.01", "300", "Warning: spending targets need $301 in the next 30 days, over your $300: Acme"),
+])
+def test_spending_warning_at_monthly_limit(amount, limit, expected):
+    card = item(target(date="2030-06-30", amount=amount), name="Acme")
+    data = {"version": 1, "monthly_spending": limit, "items": [card]}
+    due.validate(data)
+    assert due.spending_warning(data, datetime.date(2030, 1, 1)) == expected
+
+
+def test_spending_warning_combines_fractional_needs_before_rounding():
+    # Over 45, 90 and 180 days, the next 30 days need (200 + 350 + 350) / 3 dollars.
+    card = item(target(1, "2030-02-15", "100"), target(2, "2030-04-01", "350"), target(3, "2030-06-30", "700"))
+    data = {"version": 1, "monthly_spending": "300", "items": [card]}
+    due.validate(data)
+    assert due.spending_warning(data, datetime.date(2030, 1, 1)) is None
+
+
 def test_waiting_targets_do_not_count_yet():
     data = {"version": 1, "monthly_spending": "100", "items": [item(step(1), target(2, after=1))]}
     due.validate(data)

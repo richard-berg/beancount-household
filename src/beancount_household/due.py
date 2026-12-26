@@ -10,10 +10,12 @@ import contextlib
 import copy
 import datetime
 import json
+import math
 import os
 import re
 import tempfile
 from decimal import ROUND_CEILING, Decimal
+from fractions import Fraction
 from pathlib import Path
 
 VERSION = 1
@@ -424,14 +426,15 @@ def spending_warning(data, today):
     """Compare what open spending targets need in the next 30 days, spread evenly, with the monthly amount."""
     if "monthly_spending" not in data:
         return None
-    needs = [(item["name"], left(step) * min(Decimal(30) / max(days, 1), 1))
+    # Keep each share exact so repeating decimals can't push the sum over the limit.
+    needs = [(item["name"], Fraction(left(step)) * 30 / max(days, 30))
              for item, step, days in open_targets(data, today) if step["kind"] == "spending"]
-    total = sum((amount for _, amount in needs), Decimal(0))
+    total = sum((amount for _, amount in needs), Fraction(0))
     if total <= Decimal(data["monthly_spending"]):
         return None
     names = ", ".join(dict.fromkeys(name for name, _ in needs))
     limit = money(data["monthly_spending"])
-    return f"Warning: spending targets need {money(_whole(total))} in the next 30 days, over your {limit}: {names}"
+    return f"Warning: spending targets need {money(math.ceil(total))} in the next 30 days, over your {limit}: {names}"
 
 
 def tied_up(data, today):
