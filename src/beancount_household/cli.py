@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import acemoney, checks, due_commands, entries, labels, paystubs
+from . import acemoney, acemoney_sanitize, checks, due_commands, entries, labels, paystubs
 
 
 def main(argv=None):
@@ -29,6 +29,10 @@ def main(argv=None):
     c.add_argument("xml")
     c.add_argument("ledger")
     c.add_argument("--config", help="see examples/acemoney.toml")
+    c = sub.add_parser("sanitize-acemoney", help="copy an AceMoney XML export without its online banking logins")
+    c.add_argument("xml")
+    c.add_argument("out", help="new file; compressed if the name ends in .gz")
+    c.add_argument("--force", action="store_true", help="overwrite an existing copy")
     due_commands.add_parser(sub)
     args = ap.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
@@ -48,6 +52,8 @@ def main(argv=None):
         problems = list(checks.file_problems(args.root))
     elif args.command == "due":
         problems = due_commands.run(args)
+    elif args.command == "sanitize-acemoney":
+        problems = sanitize(args)
     else:
         problems = convert(ap, args)
     for p in problems[:limit]:
@@ -71,6 +77,16 @@ def paystub(files, config):
             except paystubs.StubError as e:
                 problems.append(str(e))
     return problems
+
+
+def sanitize(args):
+    try:
+        dropped = acemoney_sanitize.write(args.xml, args.out, args.force)
+    except acemoney_sanitize.SanitizeError as e:
+        return str(e).split("\n")
+    print(f"wrote {args.out}, which converts to the same data as the export")
+    print("left out: " + (", ".join(f"{k} {v}" for k, v in sorted(dropped.items())) or "nothing"))
+    return []
 
 
 def convert(ap, args):
