@@ -30,6 +30,7 @@ def export(data, now):
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//beancount-household//due//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"]
     titles = []
     for item in data["items"]:
+        _check_event_id(item)
         for step in item["steps"]:
             if due.is_blocked(item, step):
                 continue  # quiet until the step it waits for is done
@@ -39,6 +40,17 @@ def export(data, now):
         raise due.DueError("the list is empty, so there's nothing to put in a calendar")
     text = "".join(_fold(line) + "\r\n" for line in [*lines, "END:VCALENDAR"])
     return text, len(titles), [t for t in titles if re.search(r"\d{3}", t)]
+
+
+def _check_event_id(item):
+    """An old id can contain a private number from the name. Replacing a UID would create a second event."""
+    if not re.search(r"\d", item["id"]):
+        return
+    for match in PLAIN_NUMBER.finditer(item["name"]):
+        token = match[0]
+        slug = re.sub(r"[,.]", "-", token)
+        if f"-{slug}-" in f"-{item['id']}-" and hide_shared(item, token) == HIDDEN:
+            raise due.DueError("a permanent calendar ID contains a private amount; export stopped to protect it")
 
 
 def _event(item, step, name, stamp):
@@ -76,8 +88,24 @@ def description(item, step):
         lines.append(f"Then: {behind['text']}, {behind['type']} {due.describe_date(behind)}")
     lines = [hide_amounts(item, line) for line in lines]
     if "source" in item:
-        lines.append(f"Source: {item['source']}")
+        lines.append("Source: " + hide_shared(item, item["source"]))
     return "\n".join(lines)
+
+
+def hide_shared(item, text):
+    """A share or payment can also appear in a title, a source, or a later period's text."""
+    if "link" in item:
+        # A ledger payment may have been typed into free text. Calendar export also works offline.
+        text = PLAIN_NUMBER.sub(HIDDEN, LOOKS_LIKE_MONEY.sub(HIDDEN, text))
+    records = [*item.get("shares", []), *item.get("payments", [])]
+    for period in item.get("history", []):
+        records.extend(period.get("payments", []))
+    amounts = {Decimal(r["amount"]) for r in records}
+
+    def hide(match):
+        return HIDDEN if Decimal(match[0].replace(",", "")) in amounts else match[0]
+
+    return re.sub(NUMBER, hide, text) if amounts else text
 
 
 def hide_amounts(item, text):
@@ -87,7 +115,7 @@ def hide_amounts(item, text):
     def hide_known(match):
         return HIDDEN if Decimal(match[0].replace(",", "")) in known else match[0]
 
-    return PLAIN_NUMBER.sub(hide_known, LOOKS_LIKE_MONEY.sub(HIDDEN, text))
+    return hide_shared(item, PLAIN_NUMBER.sub(hide_known, LOOKS_LIKE_MONEY.sub(HIDDEN, text)))
 
 
 def _escape(text):

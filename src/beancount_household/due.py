@@ -13,15 +13,22 @@ import json
 import os
 import re
 import tempfile
+from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
 
+from beancount.core import account
+
 VERSION = 1
-FILE_KEYS = ("version", "monthly_spending", "items")
-ITEM_KEYS = ("id", "name", "owner", "amount", "source", "state", "waiting_on", "reason", "repeats", "steps", "history")
-STEP_KEYS = ("id", "type", "text", "date", "day", "unconfirmed", "held", "target", "kind", "progress", "progress_on", "after", "done")
-PERIOD_KEYS = ("steps", "skipped")  # one finished or skipped period
-PAST_KEYS = ("id", "date", "day", "progress", "progress_on", "done")  # what a period changes about a step
+FILE_KEYS = ("version", "monthly_spending", "ledger", "items")
+ITEM_KEYS = ("id", "name", "owner", "amount", "source", "state", "waiting_on", "reason", "repeats",
+             "group", "shares", "payments", "link", "account", "steps", "history")
+SHARE_KEYS = ("name", "amount")
+PAYMENT_KEYS = ("date", "amount", "from")
+STEP_KEYS = ("id", "type", "text", "date", "day", "unconfirmed", "held", "target", "kind", "progress", "progress_on",
+             "counts_account", "counts_from", "after", "done")
+PERIOD_KEYS = ("steps", "payments", "skipped")  # one finished or skipped period
+PAST_KEYS = ("id", "date", "day", "progress", "progress_on", "counts_account", "counts_from", "done")
 TYPES = ("opens", "do by", "expires", "expect by", "hold until", "check")
 STATES = ("unconfirmed", "planned", "in progress", "waiting", "arrived", "given up")
 DEADLINES = ("do by", "expires", "check")
@@ -37,6 +44,7 @@ MONTH = re.compile(r"((?:19|20|21)\d\d)-(0[1-9]|1[0-2])", re.ASCII)
 RELATIVE = re.compile(r"\+([1-9]\d{0,2})([dwm])", re.ASCII)
 UNITS = {"d": "day", "w": "week", "m": "month"}
 AMOUNT = re.compile(r"\d+(\.\d\d)?", re.ASCII)
+LINK = re.compile(r"[a-zA-Z0-9_./-]+")
 SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 
 
@@ -86,7 +94,11 @@ def write_text(path, text):
 
 
 def _ordered(record, keys):
-    return {k: record[k] for k in keys if k in record}
+    out = {k: record[k] for k in keys if k in record}
+    for field, order in (("shares", SHARE_KEYS), ("payments", PAYMENT_KEYS)):
+        if field in out:
+            out[field] = [_ordered(r, order) for r in out[field]]
+    return out
 
 
 def _ordered_item(item):
@@ -111,15 +123,23 @@ def validate(data):
     if not isinstance(data, dict) or not {"version", "items"} <= set(data) <= set(FILE_KEYS) or not isinstance(data["items"], list):
         raise DueError('expected {"version": 1, "items": [...]}')
     check_amount(data, "monthly_spending")
+    _check_text(data, "ledger")
+    if "ledger" in data and Path(data["ledger"]).is_absolute():
+        raise DueError("ledger must be a path relative to the list")
     if data["version"] != VERSION:
         raise DueError(f"version {data['version']!r} isn't supported, only {VERSION}")
     seen = set()
+    links = set()
     for n, item in enumerate(data["items"], 1):
         name = item.get("name") if isinstance(item, dict) else None
         try:
             check_item(item)
             if item["id"] in seen:
                 raise DueError(f"another item already has the id {item['id']!r}")
+            if "link" in item:
+                if item["link"] in links:
+                    raise DueError(f"another item already has the link {item['link']!r}")
+                links.add(item["link"])
         except DueError as e:
             raise DueError(f"{name or f'item {n}'}: {e}") from None
         seen.add(item["id"])
@@ -127,11 +147,18 @@ def validate(data):
 
 def check_item(item):
     _check_keys(item, ITEM_KEYS, ("id", "name", "owner", "state", "steps"))
-    for key in ("name", "owner", "source", "waiting_on", "reason"):
+    for key in ("name", "owner", "source", "waiting_on", "reason", "group"):
         _check_text(item, key)
     if not isinstance(item["id"], str) or not SLUG.fullmatch(item["id"]):
         raise DueError(f"id {item['id']!r} must be lowercase words joined by hyphens")
     check_amount(item, "amount")
+    _check_cost(item)
+    _check_account_pair(item, "account", "link")
+    if "link" in item:
+        if not LINK.fullmatch(item["link"]):
+            raise DueError("link must be a Beancount link without the ^, such as acme-dinner")
+        if "repeats" in item:
+            raise DueError("a repeating item can't have a link")
     state = item["state"]
     if state not in STATES:
         raise DueError(f"unknown state {state!r}; use one of: {', '.join(STATES)}")
@@ -149,6 +176,8 @@ def check_item(item):
     for n, step in enumerate(item["steps"], 1):
         try:
             _check_step(step)
+            if "repeats" in item and "counts_from" in step and RELATIVE.fullmatch(step["date"]):
+                raise DueError("a repeating counted target needs a fixed date")
             if "repeats" in item and "day" not in step and month_end_unclear(step["date"], REPEATS[item["repeats"]]):
                 raise DueError(f"{step['date']} ends its month; say if later ones should end theirs too, with --month-end yes or no")
             if step["id"] in ids:
@@ -160,6 +189,8 @@ def check_item(item):
     for step in item["steps"]:
         try:
             _check_waits(item, step, ids)
+            if "counts_from" in step and (day := resolve(item, step)) and parse_day(step["counts_from"]) > day:
+                raise DueError("counts_from is after the deadline")
         except DueError as e:
             raise DueError(f"step {step['id']}: {e}") from None
     _check_history(item.get("history", []))
@@ -172,6 +203,8 @@ def _check_history(history):
         try:
             _check_keys(period, PERIOD_KEYS, ("steps",))
             _check_text(period, "skipped")
+            # Shares and costs can change between periods. Only the payment records survive.
+            _check_payments(period)
             if not isinstance(period["steps"], list) or not period["steps"]:
                 raise DueError("needs its steps")
             for step in period["steps"]:
@@ -200,6 +233,61 @@ def check_amount(record, key, zero=False):
     value = record.get(key, "1")
     if not isinstance(value, str) or not AMOUNT.fullmatch(value) or not (zero or Decimal(value)):
         raise DueError(f'{key} must be dollars as text, such as "400" or "19.95", not {value!r}')
+
+
+def _check_account_pair(record, key, other):
+    if (key in record) != (other in record):
+        raise DueError(f"{key} and {other} go together")
+    if key in record:
+        _check_text(record, key)
+        _check_text(record, other)
+        if not account.is_valid(record[key]):
+            raise DueError(f"{key} must be a Beancount account, such as Assets:Owed")
+
+
+def _check_payments(record):
+    if "payments" not in record:
+        return
+    if not isinstance(record["payments"], list) or not record["payments"]:
+        raise DueError("payments must be a non-empty list")
+    for payment in record["payments"]:
+        _check_keys(payment, PAYMENT_KEYS, ("date", "amount"))
+        parse_day(payment["date"])
+        check_amount(payment, "amount")
+        _check_text(payment, "from")
+
+
+def _check_cost(item):
+    if "shares" not in item and "payments" not in item:
+        return
+    if "amount" not in item:
+        raise DueError("shares and payments need the full amount")
+    shares = item.get("shares", [])
+    if "shares" in item and (not isinstance(shares, list) or not shares):
+        raise DueError("shares must be a non-empty list")
+    remaining: dict[str, Decimal] = {}
+    for share in shares:
+        _check_keys(share, SHARE_KEYS, SHARE_KEYS)
+        _check_text(share, "name")
+        check_amount(share, "amount")
+        name = share["name"].casefold()
+        if name in remaining:
+            raise DueError(f"two shares for {share['name']}")
+        remaining[name] = Decimal(share["amount"])
+    if sum(remaining.values(), Decimal(0)) > Decimal(item["amount"]):
+        raise DueError("shares add up to more than the full amount")
+    if not shares:
+        remaining[""] = Decimal(item["amount"])
+    _check_payments(item)
+    for payment in item.get("payments", []):
+        payer = payment.get("from", "")
+        if not shares and payer:
+            raise DueError("a payment without shares can't have a 'from' name")
+        if payer.casefold() not in remaining:
+            raise DueError(f"payment needs a person with a share, not {payer!r}")
+        remaining[payer.casefold()] -= Decimal(payment["amount"])
+        if remaining[payer.casefold()] < 0:
+            raise DueError(f"payments exceed the share for {payer}" if payer else "payments exceed the amount")
 
 
 def _check_step(step, past=False):
@@ -234,6 +322,11 @@ def _check_step(step, past=False):
     if "progress" in step:
         parse_day(step["progress_on"])
         check_amount(step, "progress", zero=True)
+    _check_account_pair(step, "counts_account", "counts_from")
+    if "counts_from" in step:
+        parse_day(step["counts_from"])
+        if not past and "target" not in step:
+            raise DueError("counts_account and counts_from need a target")
     if past:
         return
     check_amount(step, "target")
@@ -315,12 +408,16 @@ def month_end_unclear(date, months):
 def next_period(item, skipped=None):
     """Move this period to the history, and set the item up for the next one."""
     period = {"steps": [_ordered(s, PAST_KEYS) for s in item["steps"]]}
+    if "payments" in item:
+        period["payments"] = item.pop("payments")
     if skipped is not None:
         period["skipped"] = skipped
     item.setdefault("history", []).append(period)
     for step in item["steps"]:
         for key in ("done", "progress", "progress_on"):
             step.pop(key, None)
+        if "counts_from" in step:
+            step["counts_from"] = str(parse_day(step["date"]) + datetime.timedelta(days=1))
         _move(step, REPEATS[item["repeats"]])
     item.pop("waiting_on", None)
     item["state"] = "planned"
@@ -329,13 +426,16 @@ def next_period(item, skipped=None):
 def previous_period(item, number):
     """Undo next_period, leaving one step not done."""
     past = {s["id"]: s for s in item["history"][-1]["steps"]}
-    if set(past) != {s["id"] for s in item["steps"]} or any("done" in s or "progress" in s for s in item["steps"]):
+    changed = "payments" in item or any("done" in s or "progress" in s for s in item["steps"])
+    if changed or set(past) != {s["id"] for s in item["steps"]}:
         raise DueError(f"{item['name']}: can't go back a period, because this one has already changed")
     for step in item["steps"]:
         step.pop("day", None)
         step.update(past[step["id"]])
     find_step(item, number).pop("done", None)
-    item["history"].pop()
+    period = item["history"].pop()
+    if "payments" in period:
+        item["payments"] = period["payments"]
     if not item["history"]:
         del item["history"]
 
@@ -373,6 +473,124 @@ def _not_started(item, step, today):
     return any(s["id"] == step["id"] and today <= (resolve(item, s) or today) for s in item["history"][-1]["steps"])
 
 
+# --- money owed ---
+
+
+@dataclass
+class Balance:
+    owed: Decimal
+    paid: Decimal
+    payments: list[dict]
+    source: str
+    difference: Decimal  # typed minus ledger, zero when there's no ledger comparison
+
+    @property
+    def left(self):
+        return max(self.owed - self.paid, Decimal(0))
+
+
+def balance(item, share=None) -> Balance:
+    """Compare the two records independently for the whole item and for each share."""
+    def matching(payments):
+        if share is None:
+            return payments
+        return [p for p in payments if p.get("from", "").casefold() == share["name"].casefold()]
+
+    typed = matching(item.get("payments", []))
+    ledger = matching(item.get("ledger_payments", []))
+    entered = sum((Decimal(p["amount"]) for p in typed), Decimal(0))
+    posted = sum((Decimal(p["amount"]) for p in ledger), Decimal(0))
+    if share:
+        owed = Decimal(share["amount"])
+    elif "shares" in item:
+        owed = sum((Decimal(s["amount"]) for s in item["shares"]), Decimal(0))
+    else:
+        owed = Decimal(item["amount"])
+    if "ledger_payments" not in item:
+        return Balance(owed, entered, typed, "typed", Decimal(0))
+    if entered > posted:
+        return Balance(owed, entered, typed, "typed", entered - posted)
+    return Balance(owed, posted, ledger, "ledger", entered - posted)
+
+
+def _payment_dates(payments):
+    return ", ".join(f"paid {money(p['amount'])} on {p['date']}" for p in payments)
+
+
+def _remaining(b):
+    if b.paid > b.owed:
+        return f"overpaid by {money(b.paid - b.owed)}"
+    return f"{money(b.left)} left"
+
+
+def _describe_balance(b, statement, total=False):
+    if statement:
+        return ", ".join(filter(None, (_payment_dates(b.payments), _remaining(b))))
+    paid = f"paid {money(b.paid)}"
+    if b.payments:
+        date = max(p["date"] for p in b.payments)
+        paid += f" as of {date} ({b.source})"
+        if not total and len(b.payments) > 1:
+            paid += f" ({_payment_dates(b.payments)})"
+    parts = [paid, _remaining(b)]
+    if b.difference > 0:
+        parts.append(f"{money(b.difference)} not in the ledger yet")
+    if b.difference < 0:
+        parts.append(f"{money(-b.difference)} more in the ledger")
+    return ", ".join(parts)
+
+
+def payment_lines(item, statement=False):
+    if "amount" not in item:
+        payments = item.get("ledger_payments", [])
+        return [f"{_payment_dates(payments)} (ledger)"] if payments else []
+    total = balance(item)
+    lines = []
+    if "shares" in item:
+        people_left = Decimal(0)
+        for share in item["shares"]:
+            person = balance(item, share)
+            people_left += person.left
+            details = _describe_balance(person, statement)
+            lines.append(f"{share['name']}: {money(share['amount'])} share, {details}")
+        unmatched = [p for p in item.get("ledger_payments", []) if "from" not in p]
+        if unmatched:
+            lines.append(f"{_payment_dates(unmatched)}, not matched to a person" + ("" if statement else " (ledger)"))
+        if not statement:
+            lines.append("Total: " + _describe_balance(total, statement, total=True))
+        elif people_left != total.left or total.paid > total.owed:
+            lines.append("Total: " + _remaining(total))
+    else:
+        lines.append(_describe_balance(total, statement))
+    if not statement and not total.left:
+        lines.append("paid in full, so mark it done")
+    return lines
+
+
+def statement(group, items, today, everything=False):
+    """Only the group's public payment fields. Never use item details or step descriptions here."""
+    out = [f"{group}: what's owed, as of {today}"]
+    names: dict[str, str] = {}
+    totals: dict[str, Decimal] = {}
+    total = Decimal(0)
+    for item in items:
+        if item.get("group", "").casefold() != group.casefold() or item["state"] == "given up" or "amount" not in item:
+            continue
+        remaining = balance(item).left
+        if not remaining and not everything:
+            continue
+        out.extend(["", f"{item['name']}, {money(item['amount'])}"])
+        out.extend(f"  {line}" for line in payment_lines(item, statement=True))
+        total += remaining
+        for share in item.get("shares", []):
+            name = share["name"].casefold()
+            names.setdefault(name, share["name"])
+            totals[name] = totals.get(name, Decimal(0)) + balance(item, share).left
+    people = ", ".join(f"{names[key]} {money(amount)}" for key, amount in totals.items())
+    out.extend(["", "Left to pay: " + (f"{people}. " if people else "") + f"Total {money(total)}"])
+    return "\n".join(out)
+
+
 # --- targets ---
 
 
@@ -393,6 +611,8 @@ def open_targets(data, today):
 def describe_target(step, day, today):
     done = f"{money(step['progress'])} of {money(step['target'])} as of {step['progress_on']}" if "progress" in step else (
         f"{money(step['target'])} target, no progress entered")
+    if "progress" in step:
+        done = f"{step.get('progress_source', 'typed')}: {done}"
     remaining, days = left(step), (day - today).days
     if not remaining:
         return f"{done}; reached, so mark it done"
@@ -555,6 +775,7 @@ def view(data, today, everything=False):
             date = f"{day}{'?' if 'unconfirmed' in step else ' '} {_when(step, day, today):>12}"
             what = f"{item['name']}: {step['type']}, {step['text']}  [{item['id']} {step['id']}]"
             lines = [f"  {date}  {what}", f"{'':28}{', '.join(details)}"]
+            lines.extend(f"{'':28}{line}" for line in payment_lines(item))
             if "target" in step:
                 lines.append(f"{'':28}{describe_target(step, day, today)}")
             if (missed := periods_missed(item, today)) > 1:
@@ -581,12 +802,19 @@ def view(data, today, everything=False):
 def show_item(item):
     """Everything about one item, as text."""
     out = [f"{item['name']}  [{item['id']}]", f"  {', '.join(_details(item))}"]
+    if "group" in item:
+        out.append(f"  Group: {item['group']}")
+    if "link" in item:
+        out.append(f"  Ledger: ^{item['link']} on {item['account']}")
+    out.extend(f"  {line}" for line in payment_lines(item))
     for s in item["steps"]:
         notes = [f"holding {money(s['held'])}"] if "held" in s else []
         if "target" in s:
             notes.append(f"{s['kind']} target {money(s['target'])}")
         if "progress" in s:
-            notes.append(f"{money(s['progress'])} as of {s['progress_on']}")
+            notes.append(f"{money(s['progress'])} as of {s['progress_on']} ({s.get('progress_source', 'typed')})")
+        if "counts_account" in s:
+            notes.append(f"count {s['counts_account']} from {s['counts_from']}")
         if "done" in s:
             notes.append(f"done {s['done']}")
         elif "after" in s and not RELATIVE.fullmatch(s["date"]):

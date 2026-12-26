@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "ledger": "dinner.beancount",
+  "items": [
+    {
+      "id": "dinner",
+      "name": "Dinner",
+      "owner": "Sam",
+      "amount": "120",
+      "state": "planned",
+      "group": "Friends",
+      "shares": [
+        {
+          "name": "Pat",
+          "amount": "40"
+        },
+        {
+          "name": "Kim",
+          "amount": "40"
+        }
+      ],
+      "link": "acme-dinner",
+      "account": "Assets:Owed",
+      "steps": [
+        {
+          "id": 1,
+          "type": "expect by",
+          "text": "collect the rest",
+          "date": "2030-02-15"
+        }
+      ]
+    },
+    {
+      "id": "card",
+      "name": "Example Card #5",
+      "owner": "Sam",
+      "state": "planned",
+      "steps": [
+        {
+          "id": 1,
+          "type": "do by",
+          "text": "spend on the card",
+          "date": "2030-04-19",
+          "target": "3000",
+          "kind": "spending",
+          "counts_account": "Liabilities:Cards:Example5",
+          "counts_from": "2030-01-15"
+        }
+      ]
+    }
+  ]
+}

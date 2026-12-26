@@ -1,0 +1,27 @@
+2030-01-01 open Assets:Checking USD
+2030-01-01 open Assets:Owed USD
+2030-01-01 open Liabilities:Cards:Example5 USD
+2030-01-01 open Expenses:Dining USD
+2030-01-01 open Expenses:Groceries USD
+
+2030-02-01 * "Acme Diner" "Dinner for three" ^acme-dinner
+  Liabilities:Cards:Example5  -120 USD
+  Expenses:Dining               40 USD
+  Assets:Owed                   80 USD
+
+2030-02-03 * "Acme Market" "Groceries"
+  Liabilities:Cards:Example5  -200 USD
+  Expenses:Groceries           200 USD
+
+2030-02-05 * "Acme Market" "Returned something"
+  Liabilities:Cards:Example5    30 USD
+  Expenses:Groceries           -30 USD
+
+2030-02-06 * "Pat" "Part of dinner" ^acme-dinner
+  Assets:Checking               25 USD
+  Assets:Owed                  -25 USD
+    from: "Pat"
+
+2030-02-07 * "Card payment"
+  Liabilities:Cards:Example5   150 USD
+  Assets:Checking             -150 USD

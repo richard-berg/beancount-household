@@ -43,6 +43,11 @@ you haven't mapped, is rejected with a message. The entry is printed, not saved.
 | `due change ITEM [STEP]` | Changes an item, or one step, such as `due change acme 4 --date 2030-09-15` |
 | `due step ITEM TYPE DATE TEXT` | Adds a step |
 | `due progress ITEM AMOUNT` | Enters the total so far toward a target |
+| `due share ITEM AMOUNT NAME [NAME ...]` | Sets each named person's share, or removes it with `none` |
+| `due paid ITEM AMOUNT [--from NAME] [--on DATE]` | Records a payment, dated today by default |
+| `due paid ITEM --undo` | Removes the last payment entered |
+| `due statement GROUP` | Shows what the group owes, including fully paid items with `--all` |
+| `due ledger PATH` | Remembers a ledger relative to the list, or forgets it with `none` |
 | `due skip ITEM [REASON]` | Skips this period of a repeating item, or every period already over with `--missed` |
 | `due limit AMOUNT` | Sets how much a month you can put toward spending targets |
 | `due calendar [FILE.ics]` | Writes a calendar file to import |
@@ -70,7 +75,11 @@ event instead of adding another. A finished step stays, renamed "Done: ...", bec
 in a separate calendar first, since apps differ.
 
 Amounts are left out, even one typed in a name or step, if it's written like money or matches an amount in the item. The
-command lists any titles that still have a number. The source is copied as you typed it.
+command lists any titles that still have a number. Keep private details out of the source, which also appears in the event.
+Shares and payments are hidden there too. Calendar export hides standalone numbers on linked items even when the ledger
+is unavailable. New item IDs omit standalone numbers and money-like text because those IDs become permanent calendar IDs.
+If an older ID would expose a private amount from the name, export stops before replacing the calendar file. Changing a
+permanent ID would create a second event in calendars that have already imported it.
 
 Scripts can skip the questions. This is the start of the offer in `examples/due.json`:
 
@@ -79,6 +88,62 @@ Scripts can skip the questions. This is the start of the offer in `examples/due.
     due step acme do-by 45d "move in 5000" --after 2
 
 To look around: `uv run beancount-household due --file examples/due.json show --today 2030-02-08`
+
+### Sharing a cost and recording payments
+
+For a $120 dinner where two people owe $40 each, enter the full cost first. Your own $40 needs no entry.
+
+    due add Dinner expect-by 2030-02-15 "collect the rest" --owner Sam --amount 120
+    due share dinner 40 Pat Kim
+    due change dinner --group Friends
+    due paid dinner 25 --from Pat --on 2030-02-06
+    due statement friends
+
+Pat has $15 left and Kim has $40 left. The statement shows just this group's costs, shares, dated payments and balances.
+It leaves out items given up. Use `due statement friends --all` to include items paid in full. Check it before sharing.
+Use `due change dinner --group none` to take the dinner out of the group.
+
+Names and groups ignore case. Run `share` again to change a share. `due share dinner none Kim` removes Kim's share
+if she hasn't paid. Shares together can't exceed the full cost. Without shares, one party owes the whole amount and you
+leave off `--from`. With shares, you can leave it off when just one person still owes money. `due paid dinner --undo`
+undoes the last payment you typed, even if you entered it out of date order. Once paid in full, mark the step done yourself.
+A repeating item keeps its shares and moves payments to history on completion or skip. `due change ITEM STEP --not-done`
+brings the previous period's payments back if you haven't started recording the new period.
+
+### Reading figures from a ledger
+
+The list works on its own. To use a Beancount ledger beside the list, set the path and tell the list which figures to read.
+
+    due ledger dinner.beancount
+    due change dinner --link acme-dinner --account Assets:Owed
+    due add "Example Card #5" do-by 2030-04-19 "spend on the card" --owner Sam --target 3000
+    due change example-card-5 1 --counts-account Liabilities:Cards:Example5 --counts-from 2030-01-15
+
+For a ready-made example, try the following with `examples/dinner.json` and `examples/dinner.beancount`.
+
+    uv run beancount-household due --file examples/dinner.json show --today 2030-02-08
+    uv run beancount-household due --file examples/dinner.json statement friends --today 2030-02-08
+
+The dinner has $55 left to collect. The card has $290 of spending as of February 7, including the return. The card payment
+makes the figure current through that day without increasing spending.
+
+- A negative posting on the account or a subaccount with the transaction link counts as a payment. Enter the link without
+  its `^`. Each link belongs to one item and can't be used on a repeating item. Put `from: "Pat"` on the posting or,
+  as a default, on its transaction. A single share needs no name. An unmatched payment counts toward the overall total.
+  For each person and for the whole cost independently, the larger of typed and ledger payments wins. The view shows
+  differences so you can reconcile them.
+- For a target, both the start and deadline count. Spending is the net amount charged on transactions touching expenses
+  or income. A deductible uses the sum of postings. A credit counts only negative postings, as positive amounts.
+  Subaccounts count too. Tag excluded transactions `#not-counted`. Progress bottoms out at zero.
+- The last posting of any kind tells how current the account is. If it predates the start, keep the typed figure.
+  Otherwise the newer figure wins, with ties going to the ledger. A repeating counted target needs a fixed deadline.
+  Its next period starts the following day.
+- Use `--today 2030-02-08` to change the cutoff for ledger transactions or `--no-ledger` to use typed figures once.
+  Clear either field of a pair with `none` to clear both, or run `due ledger none` to forget the path.
+  The ledger is read only. Calculated figures stay out of the JSON file.
+- A missing or invalid ledger gives a warning and leaves typed figures in use. Only US dollars count. Another currency on
+  a counted posting makes that item fall back to typed figures. The reader supports includes and the household owner
+  plugin. It falls back to typed figures if a ledger asks to run other plugins.
 
 ## Moving from AceMoney
 

@@ -126,3 +126,57 @@ def test_refuses_bad_file_names_and_empty_lists(run):  # noqa: F811
     assert "must end in .ics" in run("calendar", "due.json")[2] and due.load("due.json")["items"]
     with pytest.raises(due.DueError, match="empty"):
         export()
+
+
+def test_current_and_past_shared_amounts_stay_out():
+    thing = repeating(step(text="pay 8765"), step(2, "+5d", after=1, text="collect 7654"), name="Dinner 9876",
+                      amount="9999", shares=[{"name": "Pat", "amount": "9876"}], source="receipt 9876",
+                      payments=[{"amount": "7654", "date": "2030-01-15", "from": "Pat"}])
+    due.next_period(thing, "away")
+    thing["payments"] = [{"amount": "8765", "date": "2030-02-01", "from": "Pat"}]
+    text = export(thing)[0]
+    assert not re.search("9876|8765|7654", text)
+
+
+def test_linked_item_hides_payment_figures_even_offline():
+    thing = item(step(text="collect 8765"), name="Acme refund 9876", link="acme-refund", account="Expenses:Dining",
+                 amount="9999", source="Acme 8765")
+    text = export(thing)[0]
+    assert not re.search("9876|8765", text)
+
+
+def test_calendar_does_not_replace_the_ledger(run, tmp_path):  # noqa: F811
+    run("add", "Dinner", "expect-by", "2030-03-01", "collect", "--owner", "Sam")
+    ledger = tmp_path / "acme.ics"
+    ledger.write_text("2030-01-01 open Assets:Checking USD\n")
+    before = ledger.read_bytes()
+    run("ledger", "acme.ics")
+    assert run("calendar", "acme.ics")[0] == 1
+    assert ledger.read_bytes() == before
+
+
+def test_item_name_cannot_put_an_amount_into_the_event_id(run, tmp_path):  # noqa: F811
+    run("add", "Acme dinner 9876", "expect-by", "2030-03-01", "collect 8765", "--owner", "Sam", "--amount", "9999")
+    run("calendar")
+    path = tmp_path / "due.ics"
+    original = events(path.read_bytes().decode())
+    run("share", "acme", "9876", "Pat")
+    run("paid", "acme", "8765")
+    run("calendar")
+    current = events(path.read_bytes().decode())
+    for event in current.values():
+        for key in ("UID", "SUMMARY", "DESCRIPTION"):
+            assert not re.search("9876|8765", event[key])
+    assert set(current) == set(original)
+
+
+def test_old_calendar_id_with_a_private_amount_fails_before_replacing_file(run, tmp_path):  # noqa: F811
+    thing = item(step(), name="Acme dinner 9876", id="acme-dinner-9876", amount="9999")
+    due.save("due.json", {"version": 1, "items": [thing]})
+    assert run("calendar")[0] == 0
+    path = tmp_path / "due.ics"
+    before = path.read_bytes()
+    run("share", "acme", "9876", "Pat")
+    code, _, err = run("calendar")
+    assert code == 1 and "calendar ID" in err and "9876" not in err
+    assert path.read_bytes() == before

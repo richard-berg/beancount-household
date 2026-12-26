@@ -2,11 +2,13 @@
 
 import argparse
 import datetime
+import os
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
-from . import due, due_calendar
+from . import due, due_calendar, due_ledger
 from .due import DueError
 
 ENTRY_STATES = ("unconfirmed", "planned", "in progress", "waiting")
@@ -17,7 +19,8 @@ FILE_HELP = "the list; due.json in this folder if left out"
 def add_parser(sub):
     c = sub.add_parser("due", help="show and edit one dated list of money owed, credits, offers and deadlines")
     c.add_argument("--file", default="due.json", help=FILE_HELP)
-    c.set_defaults(action="show", item=None, today=None, all=False)
+    c.set_defaults(action="show", item=None, today=None, all=False, no_ledger=False)
+    _view_options(c)
     shared = _parser_with_file()
     actions = c.add_subparsers(metavar="ACTION")
 
@@ -28,8 +31,28 @@ def add_parser(sub):
 
     a = action("show", "show what needs doing next, or everything about one item")
     a.add_argument("item", nargs="?", help="an id, or part of a name")
-    a.add_argument("--all", action="store_true", help="include steps more than 60 days away")
-    a.add_argument("--today", help="show the list as of another day")
+    _view_options(a)
+
+    a = action("share", "set or remove each person's share of a cost")
+    a.add_argument("item")
+    a.add_argument("amount", help="or none to remove the share")
+    a.add_argument("names", metavar="name", nargs="+")
+    _no_ledger(a)
+
+    a = action("paid", "record a payment or undo the last one entered")
+    a.add_argument("item")
+    a.add_argument("amount", nargs="?")
+    a.add_argument("--from", dest="payer", metavar="NAME")
+    a.add_argument("--on", help="payment date, today if left out")
+    a.add_argument("--undo", action="store_true")
+    _no_ledger(a)
+
+    a = action("statement", "show just what one group owes")
+    a.add_argument("group")
+    _view_options(a, statement=True)
+
+    a = action("ledger", "remember a ledger path relative to the list, or none to forget it")
+    a.add_argument("path")
 
     a = action("add", "add an item; asks for each part if you give no name")
     a.add_argument("name", nargs="?")
@@ -71,15 +94,26 @@ def add_parser(sub):
     a = action("change", "change an item, or one of its steps; 'none' clears an optional part")
     a.add_argument("item")
     a.add_argument("step", type=int, nargs="?")
-    for flag in ("--name", "--owner", "--amount", "--source", "--state", "--waiting-on", "--repeats"):
+    for flag in ("--name", "--owner", "--amount", "--source", "--state", "--waiting-on", "--repeats", "--group", "--link", "--account"):
         a.add_argument(flag)
-    for flag in ("--type", "--date", "--text", "--held", "--target", "--kind", "--month-end", "--after"):
+    for flag in ("--type", "--date", "--text", "--held", "--target", "--kind", "--month-end", "--after", "--counts-account", "--counts-from"):
         a.add_argument(flag, help="needs a step number")
     a.add_argument("--not-done", action="store_true", help="needs a step number")
 
     a = action("give-up", "stop following an item, and say why")
     a.add_argument("item")
     a.add_argument("reason")
+
+
+def _no_ledger(parser):
+    parser.add_argument("--no-ledger", action="store_true", default=argparse.SUPPRESS, help="use only typed figures this time")
+
+
+def _view_options(parser, statement=False):
+    _no_ledger(parser)
+    parser.add_argument("--today", default=argparse.SUPPRESS, help="show figures as of another day")
+    parser.add_argument("--all", action="store_true", default=argparse.SUPPRESS,
+                        help="include items paid in full" if statement else "include steps more than 60 days away")
 
 
 def _parser_with_file():
@@ -115,11 +149,110 @@ def today():
 # --- actions ---
 
 
+def _figures(args, data, items, day):
+    if "ledger" not in data or args.no_ledger or not items:
+        return items
+    path = Path(args.file).parent / data["ledger"]
+    shown, warnings = due_ledger.figures(path, items, day, statement=args.action == "statement")
+    for warning in warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    return shown
+
+
 def show(args):
     data = due.load(args.file)
+    day = due.parse_day(args.today) if args.today else today()
     if args.item:
-        return due.show_item(due.find_item(data, args.item))
-    return due.view(data, due.parse_day(args.today) if args.today else today(), args.all)
+        item = due.find_item(data, args.item)
+        return due.show_item(_figures(args, data, [item], day)[0])
+    return due.view({**data, "items": _figures(args, data, data["items"], day)}, day, args.all)
+
+
+def statement(args):
+    data = due.load(args.file)
+    day = due.parse_day(args.today) if args.today else today()
+    name = args.group.strip().casefold()
+    items = [i for i in data["items"] if "group" in i and i["group"].casefold() == name]
+    if not items:
+        raise DueError(f"unknown group {args.group!r}")
+    group = items[0]["group"]
+    # Ledger payments can only decrease what is left. Keep excluded items out of warnings too.
+    eligible = [i for i in items if i["state"] != "given up" and "amount" in i and (args.all or due.balance(i).left)]
+    return due.statement(group, _figures(args, data, eligible, day), day, args.all)
+
+
+def ledger(args):
+    data = due.load(args.file)
+    if args.path == "none":
+        data.pop("ledger", None)
+    else:
+        path = Path(args.path)
+        data["ledger"] = os.path.relpath(path, Path(args.file).parent) if path.is_absolute() else args.path
+    due.save(args.file, data)
+    return f"Ledger: {data.get('ledger', 'none')}"
+
+
+def share(args):
+    def edit(item, view):
+        shares = item.setdefault("shares", [])
+        for raw in args.names:
+            name = raw.strip()
+            found = next((s for s in shares if s["name"].casefold() == name.casefold()), None)
+            if args.amount == "none":
+                if not found:
+                    raise DueError(f"no share for {name!r}")
+                if due.balance(view, found).paid:
+                    raise DueError(f"{found['name']} has a recorded payment")
+                shares.remove(found)
+            elif found:
+                found["amount"] = dollars(args.amount)
+            else:
+                shares.append({"name": name, "amount": dollars(args.amount)})
+        if not shares:
+            del item["shares"]
+    return _edit_payments(args, edit)
+
+
+def paid(args):
+    def edit(item, view):
+        if args.undo:
+            if any(v is not None for v in (args.amount, args.on, args.payer)):
+                raise DueError("use --undo on its own")
+            if not item.get("payments"):
+                raise DueError("no payment to undo")
+            item["payments"].pop()
+            if not item["payments"]:
+                del item["payments"]
+            return
+        if args.amount is None:
+            raise DueError("give an amount or --undo")
+        payment = {"amount": dollars(args.amount), "date": str(_past_day(args.on))}
+        if "shares" in item:
+            if args.payer is None:
+                choices = [s for s in item["shares"] if due.balance(view, s).left]
+                if len(choices) != 1:
+                    raise DueError("say who paid with --from NAME")
+            else:
+                choices = [s for s in item["shares"] if s["name"].casefold() == args.payer.strip().casefold()]
+                if not choices:
+                    raise DueError(f"no share for {args.payer!r}")
+            payment["from"] = choices[0]["name"]
+        elif args.payer is not None:
+            raise DueError("--from is only for an item with shares")
+        item.setdefault("payments", []).append(payment)
+    return _edit_payments(args, edit)
+
+
+def _edit_payments(args, edit):
+    data = due.load(args.file)
+    item = due.find_item(data, args.item)
+    view = _figures(args, data, [item], today())[0] if "link" in item else item
+    try:
+        edit(item, view)
+    except DueError as e:
+        raise DueError(f"{item['name']}: {e}") from None
+    due.save(args.file, data)
+    return due.show_item(item)
 
 
 def add(args):
@@ -208,8 +341,10 @@ def limit(args):
 
 
 def change(args):
-    for_item = _some(name=args.name, owner=args.owner, amount=args.amount, source=args.source, repeats=args.repeats)
-    for_step = _some(type=args.type, date=args.date, text=args.text, held=args.held, target=args.target, kind=args.kind, after=args.after)
+    for_item = _some(name=args.name, owner=args.owner, amount=args.amount, source=args.source, repeats=args.repeats,
+                     group=args.group, link=args.link, account=args.account)
+    for_step = _some(type=args.type, date=args.date, text=args.text, held=args.held, target=args.target, kind=args.kind, after=args.after,
+                     counts_account=args.counts_account, counts_from=args.counts_from)
     changes_item = bool(for_item) or args.state is not None or args.waiting_on is not None
     changes_step = bool(for_step) or args.not_done or args.month_end is not None
     if args.step is None and changes_step:
@@ -221,17 +356,21 @@ def change(args):
 
     def edit(item):
         if args.step is None:
-            _apply(item, for_item, clearable=("amount", "source", "repeats"))
+            _clear_pair(item, for_item, "link", "account")
+            _apply(item, for_item, clearable=("amount", "source", "repeats", "group"))
             if args.state is not None or args.waiting_on is not None:
                 _set_state(item, _state(args.state, args.waiting_on, (*ENTRY_STATES, "arrived")))
             return
         s = due.find_step(item, args.step)
         date = for_step.pop("date", None)
+        _clear_pair(s, for_step, "counts_account", "counts_from")
         _apply(s, for_step, clearable=("held", "target", "after"))
         if "target" not in s:
             if args.kind is not None:
                 raise DueError("--kind needs --target")
-            for key in ("kind", "progress", "progress_on"):
+            if "counts_account" in for_step or "counts_from" in for_step:
+                raise DueError(f"{item['name']}: step {args.step}: counts_account and counts_from need a target")
+            for key in ("kind", "progress", "progress_on", "counts_account", "counts_from"):
                 s.pop(key, None)
         elif args.target is not None:
             s.setdefault("kind", "spending")
@@ -259,7 +398,10 @@ def calendar(args):
     out = Path(args.out) if args.out else Path(args.file).with_suffix(".ics")
     if out.suffix.lower() != ".ics":
         raise DueError(f"{out} must end in .ics")
-    text, count, numbered = due_calendar.export(due.load(args.file), datetime.datetime.now(datetime.UTC))
+    data = due.load(args.file)
+    if "ledger" in data and out.resolve() == (Path(args.file).parent / data["ledger"]).resolve():
+        raise DueError("choose a calendar file separate from the ledger")
+    text, count, numbered = due_calendar.export(data, datetime.datetime.now(datetime.UTC))
     due.write_text(out, text)
     lines = [f"Wrote {due.plural(count, 'event')} to {out.resolve()}"]
     if numbered:
@@ -269,6 +411,7 @@ def calendar(args):
 
 ACTIONS = {
     "show": show, "add": add, "step": step, "done": done, "progress": progress, "skip": skip, "limit": limit,
+    "paid": paid, "share": share, "statement": statement, "ledger": ledger,
     "calendar": calendar, "change": change, "give-up": give_up,
 }
 
@@ -279,6 +422,13 @@ def _edit(args, edit):
     edit(item)
     due.save(args.file, data)
     return due.show_item(item)
+
+
+def _clear_pair(record, changes, first, second):
+    if changes.get(first) == "none" or changes.get(second) == "none":
+        for key in (first, second):
+            record.pop(key, None)
+            changes.pop(key, None)
 
 
 def _apply(record, changes, clearable):
@@ -292,7 +442,7 @@ def _apply(record, changes, clearable):
 
 
 def _past_day(text):
-    day = due.parse_day(text) if text else today()
+    day = due.parse_day(text) if text is not None else today()
     if day > today():
         raise DueError(f"{day} is in the future; use the day it happened")
     return day
@@ -385,7 +535,9 @@ def _step(number, args, after=None):
 
 
 def new_id(data, name):
-    base = "-".join(re.findall(r"[a-z0-9]+", name.lower())) or "item"
+    # The id becomes a permanent calendar UID, even if shares are first entered much later.
+    words = due_calendar.PLAIN_NUMBER.sub(" ", due_calendar.LOOKS_LIKE_MONEY.sub(" ", name))
+    base = "-".join(re.findall(r"[a-z0-9]+", words.lower())) or "item"
     taken = {i["id"] for i in data["items"]}
     return next(i for i in (base, *(f"{base}-{n}" for n in range(2, len(taken) + 3))) if i not in taken)
 
