@@ -16,8 +16,12 @@
 - Money is `Decimal`. Never do arithmetic on a `float` amount.
 - Reject what you don't understand. An importer that meets an unknown line, or numbers that don't add up, raises an
   error that says what to fix. It never guesses or drops a line.
-- Only `convert-acemoney`, `bank ... --write`, `paystub ... --write` and `business add` write to a ledger. Other tools print entries.
-  `due` writes only its own JSON file. Anything that edits a ledger goes through `ledger_edit`, which leaves other lines alone and undoes a bad write.
+- Only `convert-acemoney`, `bank ... --write`, `paystub ... --write`, `business add`, `due shared` and `due paid` write to
+  a ledger. Other tools print entries. Anything that edits a ledger goes through `ledger_edit`, which leaves other lines
+  alone and undoes a bad write.
+- `due shared` and `due paid` each add one new entry, flagged `!`, and never change or remove an existing one. If
+  `due shared` can't write both the ledger and the list, it leaves both as they were. Other `due` commands write only the
+  list, or the calendar file from `due calendar`.
 - This repo is MIT. Never copy or adapt code from GPL projects, including Beancount and beancount_reds_importers.
   Importing Beancount as a dependency is fine.
 - Every bug fix comes with a test that fails without it.
