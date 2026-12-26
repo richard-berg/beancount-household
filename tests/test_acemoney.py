@@ -273,3 +273,16 @@ def test_longest_amount_beancount_reads(tmp_path):
     db, main = convert(tmp_path, XML_TEMPLATE.format(initial="0", transactions=DEPOSIT.format(LONGEST, "")), expected=1)
     assert f"  {LONGEST} USD" in (tmp_path / "history" / "2030.beancount").read_text()
     assert acemoney.verify(db, main)[0] == []
+
+
+@pytest.mark.parametrize(("exported", "entered"), [
+    ("-9.369999999999999", "-9.37"), ("74.59999999999999", "74.60"), ("8.630000000000001", "8.63"), ("0.1000000000000000", "0.10"),
+    ("12.34567891", "12.34567891"), ("1.23456789012345", "1.23456789012345"),  # real fractions
+    ("90071992547409.91", "90071992547409.91"), ("99999999999999999999.999", "99999999999999999999.999"),  # a float would lose these
+])
+def test_floating_point_noise_is_removed(tmp_path, exported, entered):
+    xml = XML_TEMPLATE.format(initial="0", transactions=f'''<T Date="2030-01-02" Amount="{exported}"><TransactionID ID="1"/>
+<TransactionType Type="1"/><AccountID ID="1"/><CategoryID ID="1"/></T>''')
+    db, main = convert(tmp_path, xml, expected=1)
+    assert f"Assets:Bank:Bank  {entered} USD" in (tmp_path / "history" / "2030.beancount").read_text()
+    assert acemoney.verify(db, main)[0] == []
