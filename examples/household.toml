@@ -17,3 +17,18 @@ type = "number"
 [labels.line]
 on = ["posting"]
 type = "text"
+
+# Accounts whose provider reports a balance. With this set, check lists reconciled (`*`) entries whose
+# numbers aren't proven by a bank balance, or whose transfer is matched on one side only.
+# statements = ["Assets:Bank", "Assets:Investments", "Liabilities"]
+
+# What an entry must have before it counts as complete. This applies to entries that use an account in `when`
+# (or a payee that matches `payee`). Each account in `accounts`, or one under it, must be there, and so must the label.
+[parts.paycheck]
+when = ["Income:Wages"]
+accounts = ["Income:Wages:Gross", "Expenses:Taxes"]
+label = "paystub"
+
+# With no accounts or label, a match means the payee itself is the problem.
+[parts.service]
+payee = "^(paypal|venmo|zelle)$"

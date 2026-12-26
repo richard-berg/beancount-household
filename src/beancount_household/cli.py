@@ -1,10 +1,28 @@
 """Tools for a household Beancount ledger."""
 
 import argparse
+import collections
 import sys
+from datetime import date
 from pathlib import Path
 
-from . import acemoney, acemoney_sanitize, checks, due_commands, entries, labels, paystubs
+from beancount import loader
+from beancount.core import data
+
+from . import (
+    acemoney,
+    acemoney_sanitize,
+    bank_files,
+    bank_import,
+    checks,
+    due_commands,
+    entries,
+    household,
+    labels,
+    ledger_edit,
+    paystubs,
+    status,
+)
 
 
 def main(argv=None):
@@ -17,6 +35,15 @@ def main(argv=None):
     c.add_argument("ledger")
     c.add_argument("--settings", help="businesses and labels (default: household.toml beside the ledger)")
     c.add_argument("--limits", help="TOML file with the number of known problems to tolerate")
+    c = sub.add_parser("incomplete", help="list entries that still need a category, details or a clear payee")
+    c.add_argument("ledger")
+    c.add_argument("--settings", help="businesses, labels and parts (default: household.toml beside the ledger)")
+    c.add_argument("--kind", choices=list(status.KINDS), action="append", help="only these; can be repeated")
+    c.add_argument("--since", type=date.fromisoformat, default=date.min, metavar="YYYY-MM-DD")
+    c = sub.add_parser("bank", help="bring downloaded bank files into a ledger, one reviewed step at a time")
+    c.add_argument("step", choices=("rows", "transfers", "reconcile"))
+    c.add_argument("config", help="see examples/import.toml")
+    c.add_argument("--write", action="store_true", help="change the ledger; without this, only show what would change")
     c = sub.add_parser("scan", help="look for secrets and source documents in the files git would commit")
     c.add_argument("root", nargs="?", default=".")
     c = sub.add_parser("convert-acemoney", help="build a ledger's history from an AceMoney XML export, then verify it")
@@ -48,6 +75,17 @@ def main(argv=None):
         print(f"{n} transactions; " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
         for note in notes:
             print(f"note: {note}")
+    elif args.command == "incomplete":
+        problems = incomplete(args)
+    elif args.command == "bank":
+        try:
+            questions = bank_import.run(args.step, args.config, args.write)
+        except (bank_import.ImportProblem, bank_files.BankFileError, ledger_edit.EditError, household.SettingsError) as e:
+            problems = [str(e)]
+        else:
+            print(f"{len(questions)} need an answer")
+            for question in questions:
+                print(f"ASK {question}")
     elif args.command == "scan":
         problems = list(checks.file_problems(args.root))
     elif args.command == "due":
@@ -61,6 +99,28 @@ def main(argv=None):
     if len(problems) > limit:
         print(f"... and {len(problems) - limit} more", file=sys.stderr)
     return 1 if problems else 0
+
+
+def incomplete(args):
+    loaded, errors, _ = loader.load_file(args.ledger)
+    if errors:
+        return [f"{e.source.get('filename', '?')}:{e.source.get('lineno', '?')}: {e.message}" for e in errors]
+    try:
+        settings = household.load(args.ledger, args.settings)
+    except household.SettingsError as e:
+        return [str(e)]
+    counts: collections.Counter[str] = collections.Counter()
+    n = 0
+    for txn in loaded:
+        if isinstance(txn, data.Transaction) and txn.date >= args.since:
+            reasons = [r for r in status.incomplete(txn, settings) if not args.kind or r in args.kind]
+            if reasons:
+                n += 1
+                counts.update(reasons)
+                amount = max((abs(p.units.number) for p in txn.postings if p.units and p.units.number), default=0)
+                print(f"{txn.date}  {amount:>12,.2f}  {', '.join(reasons)}: {status.text(txn)[:70]}")
+    print(f"{n} incomplete; " + ", ".join(f"{k} {counts[k]} ({status.KINDS[k]})" for k in status.KINDS if counts[k]))
+    return []
 
 
 def paystub(files, config):

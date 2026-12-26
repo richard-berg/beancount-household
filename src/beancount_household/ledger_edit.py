@@ -1,0 +1,225 @@
+"""Change a ledger's files in place, leaving every line that isn't part of the change exactly as it was.
+
+Edits are collected first and written together. Nothing is written if a file changed since it was read, and the
+original files are put back if the edited ledger doesn't load.
+"""
+
+import difflib
+import hashlib
+import os
+import re
+from collections import defaultdict
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from beancount import loader
+from beancount.core import data
+
+HEADER = re.compile(r"(\d{4}-\d\d-\d\d\s+)([*!]|txn)(?=\s|$)")
+LABEL = re.compile(r"\s+([a-z][\w-]*):\s*(.*)")
+POSTING = re.compile(r"(\s+)([*!] +)?([A-Z][\w-]*(?::[\w-]+)+)")
+
+
+class EditError(ValueError):
+    """An edit that can't be made safely."""
+
+
+def load(main: str):
+    """Load without Beancount's cache. A copied ledger brings a cache that still names the original's files, and edits
+    made through it would change the original."""
+    return loader._uncached_load_file(main, log_timings=None, extra_validations=None, encoding=None)
+
+
+def quote(text) -> str:
+    """Text as a Beancount string, on one line."""
+    return '"' + re.sub(r"\s+", " ", (text or "").replace("\\", "/").replace('"', "'")).strip() + '"'
+
+
+def money(amount) -> str:
+    whole, _, cents = format(amount, "f").partition(".")
+    return f"{whole}.{cents.rstrip('0').ljust(2, '0')}"
+
+
+def lines(text: str) -> list[str]:
+    """Split as Beancount counts lines. str.splitlines also splits on characters that can appear inside text."""
+    return [line for line in re.split(r"(?<=\n)", text) if line]
+
+
+class Ledger:
+    def __init__(self, main):
+        self.main = str(Path(main).resolve())
+        loaded, errors, options = load(self.main)
+        self.entries: list[Any] = loaded
+        if errors:
+            first = errors[0]
+            raise EditError(f"fix the ledger first: {first.source.get('filename')}:{first.source.get('lineno')}: {first.message}")
+        self.transactions: list[Any] = [e for e in self.entries if isinstance(e, data.Transaction)]
+        self.files = [f for f in options["include"] if Path(f).is_file()]
+        if self.main not in (str(Path(f).resolve()) for f in self.files):
+            raise EditError(f"{self.main} isn't one of the files that were loaded")
+        self._hashes = {f: hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in self.files}
+        texts = {f: Path(f).read_bytes().decode("utf-8") for f in self.files}
+        self._windows = {f for f, t in texts.items() if t.count("\n") == t.count("\r\n") > 0}  # put back when writing
+        self._lines = {f: lines(t.replace("\r\n", "\n") if f in self._windows else t) for f, t in texts.items()}
+        self._changed: dict[tuple[str, int], str] = {}
+        self._after: dict[tuple[str, int], list[str]] = defaultdict(list)
+        self._deleted: set[tuple[str, int]] = set()
+        self._inserted: dict[str, list[tuple[date, str]]] = defaultdict(list)
+        self._expect = len(self.entries)
+
+    # -- reading --
+
+    def labels(self, item) -> dict[str, str]:
+        """The labels written under a transaction or posting, as typed. Plugins can add others that aren't in the file."""
+        name, n = item.meta["filename"], item.meta["lineno"]
+        out = {}
+        while n < len(self._lines[name]) and (m := LABEL.match(self._lines[name][n])):
+            if m[1] in out or ";" in re.sub(r'"[^"]*"', "", m[2]):
+                raise EditError(f"{name}:{n + 1}: can't copy this label safely; tidy it by hand first")
+            out[m[1]] = m[2].strip()
+            n += 1
+        return out
+
+    # -- edits --
+
+    def _at(self, item) -> tuple[str, int]:
+        key = item.meta["filename"], item.meta["lineno"] - 1
+        if key[0] not in self._lines:
+            raise EditError(f"{key[0]} isn't one of the ledger's files")
+        if key in self._deleted:
+            raise EditError(f"{key[0]}:{key[1] + 1} was already removed")
+        return key
+
+    def _line(self, key) -> str:
+        return self._changed.get(key, self._lines[key[0]][key[1]])
+
+    def label(self, item, name: str, value, on_posting: bool) -> None:
+        """Add a label under a transaction or posting. A date is written bare, anything else as text."""
+        if name in item.meta:
+            if item.meta[name] != value:
+                raise EditError(f"{item.meta['filename']}:{item.meta['lineno']} already has {name} {item.meta[name]!r}, not {value!r}")
+            return
+        shown = value.isoformat() if isinstance(value, date) else quote(value)
+        self._after[self._at(item)].append(f"{'    ' if on_posting else '  '}{name}: {shown}\n")
+
+    def flag(self, txn, flag: str) -> None:
+        key = self._at(txn)
+        new, n = HEADER.subn(lambda m: m[1] + flag, self._line(key), count=1)
+        if n != 1:
+            raise EditError(f"{key[0]}:{key[1] + 1}: can't find the transaction's flag")
+        self._changed[key] = new
+
+    def posting(self, posting, account: str | None = None, flag: str | None = "keep", units: str | None = None) -> None:
+        """Change a posting's account, its flag (None removes it), or everything after the account."""
+        key = self._at(posting)
+        line = self._line(key)
+        m = POSTING.match(line)
+        if not m:
+            raise EditError(f"{key[0]}:{key[1] + 1}: can't find the posting's account")
+        mark = m[2] or "" if flag == "keep" else f"{flag} " if flag else ""
+        if units is not None and ";" in line:
+            raise EditError(f"{key[0]}:{key[1] + 1} has a comment that would be lost; move it first")
+        rest = f"  {units}\n" if units is not None else line[m.end():]
+        self._changed[key] = m[1] + mark + (account or m[3]) + rest
+
+    def block(self, txn) -> tuple[str, int, int]:
+        """The file and line range of a transaction, including its labels and postings."""
+        name, start = self._at(txn)
+        text = self._lines[name]
+        end = start + 1
+        while end < len(text) and text[end].strip() and text[end][0] in " \t":
+            end += 1
+        return name, start, end
+
+    def delete(self, txn) -> None:
+        name, start, end = self.block(txn)
+        if any(";" in re.sub(r'"[^"]*"', "", line) for line in self._lines[name][start:end]):
+            raise EditError(f"{name}:{start + 1} has a comment that would be lost; move it first")
+        if any((name, n) in self._changed or (name, n) in self._after for n in range(start, end)):
+            raise EditError(f"{name}:{start + 1} is already being changed")
+        self._deleted.update((name, n) for n in range(start, end))
+        if end < len(self._lines[name]) and not self._lines[name][end].strip():
+            self._deleted.add((name, end))
+        self._expect -= 1
+
+    def insert(self, when: date, text: str) -> None:
+        """Add an entry to the file that holds its year, in date order."""
+        self._inserted[self._file_for(when.year)].append((when, text.rstrip("\n") + "\n"))
+        self._expect += 1
+
+    def _file_for(self, year: int) -> str:
+        for name in self.files:
+            if Path(name).name == f"{year}.beancount":
+                return name
+        yearly = [Path(f) for f in self.files if re.fullmatch(r"\d{4}\.beancount", Path(f).name)]
+        if not yearly:
+            raise EditError(f"no file for {year}: keep one file for each year, such as history/{year}.beancount")
+        name = str(yearly[-1].with_name(f"{year}.beancount"))
+        if Path(name).exists():
+            raise EditError(f"{name} exists, but the ledger doesn't include it")
+        self._lines.setdefault(name, [])
+        return name
+
+    # -- writing --
+
+    def render(self) -> dict[str, str]:
+        """The new text of each file that changes."""
+        out = {}
+        starts = defaultdict(list)
+        for e in self.entries:
+            if e.meta.get("filename") in self._lines:
+                starts[e.meta["filename"]].append((e.meta["lineno"] - 1, e.date))
+        touched = {k[0] for k in (*self._changed, *self._after, *self._deleted)} | set(self._inserted)
+        for name in touched:
+            before: dict[int, list[str]] = defaultdict(list)
+            old, dated = self._lines[name], sorted(starts[name])
+            for when, text in sorted(self._inserted[name], key=lambda x: x[0]):
+                at = next((n for n, d in dated if d > when), len(old))
+                before[at].append(text)
+            new: list[str] = []
+            for n, line in enumerate(old):
+                for text in before.pop(n, ()):
+                    new += [text, "\n"]
+                if (name, n) not in self._deleted:
+                    new.append(self._changed.get((name, n), line))
+                    new += self._after.get((name, n), ())
+            while new and not new[-1].strip():
+                new.pop()
+            for text in before.pop(len(old), ()):
+                new += ["\n", text] if new else [text]
+            out[name] = "".join(new)
+        return {k: v for k, v in out.items() if v != "".join(self._lines[k])}
+
+    def diff(self) -> str:
+        return "".join(line for name, text in sorted(self.render().items())
+                       for line in difflib.unified_diff(self._lines[name], lines(text), name, name, n=0))
+
+    def _bytes(self, name: str, text: str) -> bytes:
+        return (text.replace("\n", "\r\n") if name in self._windows else text).encode("utf-8")
+
+    def write(self) -> int:
+        """Write every edit, then load the ledger. Put the files back if it has errors or the wrong number of entries."""
+        new = self.render()
+        for name, digest in self._hashes.items():
+            if hashlib.sha256(Path(name).read_bytes()).hexdigest() != digest:
+                raise EditError(f"{name} changed since it was read; run this again")
+        try:
+            for name, text in new.items():
+                temp = Path(name + ".new")
+                temp.write_bytes(self._bytes(name, text))
+                os.replace(temp, name)
+            entries, errors, _ = load(self.main)
+            if errors:
+                raise EditError(f"the ledger would have errors, so nothing was changed: {errors[0].message}")
+            if len(entries) != self._expect:
+                raise EditError(f"the ledger would have {len(entries)} entries, not {self._expect}, so nothing was changed")
+        except BaseException:
+            for name in new:
+                Path(name + ".new").unlink(missing_ok=True)
+                if self._lines[name]:
+                    Path(name).write_bytes(self._bytes(name, "".join(self._lines[name])))
+                else:
+                    Path(name).unlink(missing_ok=True)
+            raise
+        return len(new)
