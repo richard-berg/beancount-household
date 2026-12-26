@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from test_acemoney import XML
-from test_paystubs import DATES, EARNINGS, ZERO_CURRENT, WorkdayPage, gusto_page, mock_pdfs, payslip
+from test_paystubs import DATES, EARNINGS, MISSING_WORKDAY_ROWS, ZERO_CURRENT, WorkdayPage, gusto_page, mock_pdfs, payslip
 
 from beancount_household import cli
 
@@ -62,7 +62,13 @@ def test_convert_protects_existing_output(tmp_path, capsys, filename, expected, 
     assert expected in target.read_bytes()
 
 
-def test_paystub_reports_bad_files_and_keeps_going(tmp_path, capsys):
+@pytest.mark.parametrize("bad_options, problem", [
+    ({"stop": 4}, "incomplete Workday export"),
+    ({"repeat_section": "Employer Paid Benefits"}, "duplicate Workday section Employer Paid Benefits"),
+    ({"omit_rows": ("Old Plan",), "repeat_section": "Employer Paid Benefits"}, "duplicate Workday section Employer Paid Benefits"),
+    *MISSING_WORKDAY_ROWS,
+])
+def test_paystub_reports_bad_files_and_keeps_going(tmp_path, capsys, bad_options, problem):
     config = tmp_path / "paystubs.toml"
     config.write_text("""
 [banks]
@@ -80,10 +86,16 @@ ignored_benefits = ["Employer Dental"]
 "401k" = "Assets:K401"
 "401k Match" = "Assets:K401"
 """)
-    bad, good = payslip(tmp_path / "bad.xlsx", stop=4), payslip(tmp_path / "good.xlsx")
+    bad, good = payslip(tmp_path / "bad.xlsx", **bad_options), payslip(tmp_path / "good.xlsx")
     assert cli.main(["paystub", "--config", str(config), str(bad), str(good)]) == 1
     got = capsys.readouterr()
-    assert '2030-01-15 * "Acme"' in got.out and "incomplete Workday export" in got.err
+    assert '2030-01-15 * "Acme"' in got.out and problem in got.err
+    assert f"PROBLEM {bad}" in got.err
+    assert got.out.count("Paycheck") == 1
+    assert 'paystub: "good.xlsx p1"' in got.out
+    assert "bad.xlsx" not in got.out
+    assert "Assets:K401  30.00 USD" in got.out
+    assert "Income:Match  -30.00 USD" in got.out
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "true", "-1", "1.5", '"1"'])
