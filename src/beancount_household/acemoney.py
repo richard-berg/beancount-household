@@ -23,6 +23,7 @@ import re
 import sqlite3
 import tomllib
 import xml.etree.ElementTree as ET
+from contextlib import suppress
 from datetime import date, timedelta
 from decimal import MAX_PREC, InvalidOperation, getcontext, localcontext
 from decimal import Decimal as D
@@ -37,6 +38,8 @@ INCOME = ("Wages", "Investment Income", "Gift Received")
 KINDS = {1: "Buy", 2: "Sell", 3: "Dividend", 4: "Reinvest", 5: "Shares in", 6: "Shares out", 7: "Short gain", 8: "Long gain"}
 GAINS = {3: "Dividends", 7: "Short-Gains", 8: "Long-Gains"}
 DISCREPANCY = "Equity:Import-Discrepancy"
+ATTRIBUTE = re.compile(r"""\s([^\s=<>"'/]+)\s*=\s*("[^"]*"|'[^']*')""")
+LOGINS = ("UserID", "Password")
 
 # Beancount 3.2 accepts up to 255 bytes per numeric literal, without its sign. Allow that
 # many digits on each side of the point, plus carries for a 64-bit posting count.
@@ -89,15 +92,34 @@ def parse(source, *, logins=True):
     s = raw.decode("cp1252", "replace")
     s = re.sub(r"^<\?xml[^>]*\?>", "", s)
     if not logins:
-        s = re.sub(r'\s(?:UserID|Password)="[^"]*"', "", s)
+        # Match each attribute whole, so nothing inside another one's value is taken for a login.
+        s = ATTRIBUTE.sub(lambda m: "" if m[1] in LOGINS else m[0], s)
     s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
     s = re.sub(r"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)", "&amp;", s)
     s = re.sub(r"\s52Week(Low|High)=", r" W52\1=", s)  # attribute names can't start with a digit
     return ET.fromstring(s)
 
 
+class TransactionDateError(ValueError):
+    """Identify the transaction without quoting its untrusted Date value."""
+
+
+def validate_transaction_dates(root):
+    for position, txn in enumerate(root.iterfind("TransactionCollection/*"), start=1):
+        raw = txn.get("Date", "")
+        # Round-trip because fromisoformat also accepts compact dates and ISO week dates.
+        with suppress(ValueError):
+            if date.fromisoformat(raw).isoformat() == raw:
+                continue
+        identifier = txn.find("TransactionID")
+        tid = identifier.get("ID", "") if identifier is not None else ""
+        where = tid if re.fullmatch(r"[0-9]+", tid) else f"at position {position} in TransactionCollection"
+        raise TransactionDateError(f"transaction {where}: invalid Date, expected a calendar date in YYYY-MM-DD format")
+
+
 def to_sqlite(root, path=":memory:"):
     """Load the export into SQLite. A file on disk is handy for ad hoc queries."""
+    validate_transaction_dates(root)
     db = sqlite3.connect(path)
     db.executescript(SCHEMA)
 

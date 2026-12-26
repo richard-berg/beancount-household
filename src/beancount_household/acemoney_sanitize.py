@@ -53,7 +53,11 @@ def sanitize(path):
     if problems := list(_leaks(copy)):
         raise SanitizeError("\n".join(problems))
     xml = ET.tostring(copy, encoding="windows-1252", xml_declaration=True)
-    if _rows(acemoney.parse(xml)) != _rows(original):
+    try:
+        same = _rows(acemoney.parse(xml)) == _rows(original)
+    except acemoney.TransactionDateError as exc:
+        raise SanitizeError(str(exc)) from None
+    if not same:
         raise SanitizeError("the copy doesn't convert to the same data as the export; nothing was written")
     return xml, dropped
 
