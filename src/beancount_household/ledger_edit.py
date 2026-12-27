@@ -9,8 +9,10 @@ import hashlib
 import os
 import re
 from collections import defaultdict
+from contextlib import suppress
 from datetime import date
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from beancount import loader
@@ -224,28 +226,56 @@ class Ledger:
     def _bytes(self, name: str, text: str) -> bytes:
         return (text.replace("\n", "\r\n") if name in self._windows else text).encode("utf-8")
 
+    def _install(self, temp: Path, name: str) -> None:
+        if name in self._hashes:
+            os.replace(temp, name)
+            return
+        # A link installs the complete year without replacing a file created after the checks.
+        try:
+            os.link(temp, name)
+        except FileExistsError as e:
+            raise EditError(f"{name} changed since the edit was planned; run this again") from e
+        except OSError as e:
+            raise EditError(f"can't create {name} safely: {e.strerror}") from e
+
+    def _undo_write(self, name: str, staged: os.stat_result, text: str) -> None:
+        path = Path(name)
+        with suppress(FileNotFoundError):
+            # Leave another writer's replacement or in-place edit alone.
+            if not os.path.samestat(staged, path.lstat()) or path.read_bytes() != self._bytes(name, text):
+                return
+            if name in self._hashes:
+                path.write_bytes(self._bytes(name, "".join(self._lines[name])))
+            else:
+                path.unlink()
+
     def write(self) -> int:
         """Write every edit, then load the ledger. Put the files back if it has errors or the wrong number of entries."""
         new = self.render()
         for name, digest in self._hashes.items():
             if hashlib.sha256(Path(name).read_bytes()).hexdigest() != digest:
                 raise EditError(f"{name} changed since it was read; run this again")
+        # Every file that existed when loaded has a hash, even a zero-byte file.
+        for name in new.keys() - self._hashes.keys():
+            if os.path.lexists(name):
+                raise EditError(f"{name} changed since the edit was planned; run this again")
+
+        written: dict[str, os.stat_result] = {}
         try:
             for name, text in new.items():
-                temp = Path(name + ".new")
-                temp.write_bytes(self._bytes(name, text))
-                os.replace(temp, name)
+                with TemporaryDirectory(dir=Path(name).parent) as folder:
+                    temp = Path(folder) / "ledger.new"
+                    temp.write_bytes(self._bytes(name, text))
+                    staged = temp.stat()
+                    self._install(temp, name)
+                    written[name] = staged
             entries, errors, _ = load(self.main)
             if errors:
                 raise EditError(f"the ledger would have errors, so nothing was changed: {errors[0].message}")
             if len(entries) != self._expect:
                 raise EditError(f"the ledger would have {len(entries)} entries, not {self._expect}, so nothing was changed")
         except BaseException:
-            for name in new:
-                Path(name + ".new").unlink(missing_ok=True)
-                if self._lines[name]:
-                    Path(name).write_bytes(self._bytes(name, "".join(self._lines[name])))
-                else:
-                    Path(name).unlink(missing_ok=True)
+            for name, staged in written.items():
+                self._undo_write(name, staged, new[name])
             raise
         return len(new)

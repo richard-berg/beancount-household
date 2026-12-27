@@ -488,13 +488,17 @@ def test_bad_settings_are_explained(tmp_path, text, reason):
 def test_a_bad_edit_puts_every_file_back(home):
     home.ledger('2030-01-02 * "A" ""\r\n  Assets:Bank:Checking  -5 USD\r\n  Expenses:Food\r\n')
     before = (home.root / "history" / "2030.beancount").read_bytes()
+    home.ledger("", 2032)
     ledger = ledger_edit.Ledger(home.root / "main.beancount")
     ledger.insert(date(2030, 1, 3), "2030-01-03 balance Assets:Bank:Checking  1 USD")
     ledger.insert(date(2031, 1, 3), '2031-01-03 * "New year" ""\n  Assets:Bank:Checking  0 USD\n  Expenses:Food')
+    ledger.insert(date(2032, 1, 3), "2032-01-03 balance Assets:Bank:Savings  0 USD")
     with pytest.raises(ledger_edit.EditError, match="nothing was changed"):
         ledger.write()
     assert (home.root / "history" / "2030.beancount").read_bytes() == before
     assert not (home.root / "history" / "2031.beancount").exists()
+    empty = home.root / "history" / "2032.beancount"
+    assert empty.is_file() and empty.read_bytes() == b""
 
     ledger = ledger_edit.Ledger(home.root / "main.beancount")
     ledger.flag(ledger.transactions[0], "!")
@@ -510,6 +514,60 @@ def test_refuses_to_write_over_someone_elses_change(home):
     with pytest.raises(ledger_edit.EditError, match="changed since"):
         ledger.write()
     assert "typed meanwhile" in home.text()
+
+
+@pytest.mark.parametrize("contents", [b"", b"; Acme added this year\r\n"])
+def test_refuses_to_overwrite_a_year_created_after_insert(home, contents):
+    ledger = ledger_edit.Ledger(home.root / "main.beancount")
+    ledger.insert(date(2030, 1, 3), "2030-01-03 balance Assets:Bank:Checking  0 USD")
+    ledger.insert(date(2031, 1, 3), "2031-01-03 balance Assets:Bank:Checking  0 USD")
+    new_year = home.root / "history" / "2031.beancount"
+    new_year.write_bytes(contents)
+    with pytest.raises(ledger_edit.EditError, match=r"2031\.beancount.*changed since"):
+        ledger.write()
+    assert new_year.is_file() and new_year.read_bytes() == contents
+    assert (home.root / "history" / "2030.beancount").read_bytes() == b""
+
+
+def test_a_year_created_during_the_write_is_left_alone(home, monkeypatch):
+    ledger = ledger_edit.Ledger(home.root / "main.beancount")
+    ledger.insert(date(2031, 1, 3), "2031-01-03 balance Assets:Bank:Checking  0 USD")
+    new_year = home.root / "history" / "2031.beancount"
+    encode = ledger._bytes
+
+    def create_after_checks(name, text):
+        new_year.write_bytes(b"; Acme got here first\r\n")
+        return encode(name, text)
+
+    monkeypatch.setattr(ledger, "_bytes", create_after_checks)
+    with pytest.raises(ledger_edit.EditError, match=r"2031\.beancount.*changed since"):
+        ledger.write()
+    assert new_year.is_file() and new_year.read_bytes() == b"; Acme got here first\r\n"
+
+
+@pytest.mark.parametrize("year", [2030, 2031])  # originally empty or absent
+@pytest.mark.parametrize("replace", [False, True])
+def test_rollback_leaves_other_writes_during_validation_alone(home, monkeypatch, year, replace):
+    ledger = ledger_edit.Ledger(home.root / "main.beancount")
+    entry = f"{year}-01-03 balance Assets:Bank:Checking  1 USD"
+    ledger.insert(date(year, 1, 3), entry)
+    path = home.root / "history" / f"{year}.beancount"
+    expected = (entry + "\n").encode() if replace else b"; Acme edited this year\r\n"
+    load = ledger_edit.load
+
+    def edit_then_load(main):
+        if replace:  # Different file with identical bytes.
+            other = path.with_suffix(".tmp")
+            other.write_bytes(expected)
+            other.replace(path)
+        else:  # Same file with different bytes.
+            path.write_bytes(expected)
+        return load(main)
+
+    monkeypatch.setattr(ledger_edit, "load", edit_then_load)
+    with pytest.raises(ledger_edit.EditError, match="nothing was changed"):
+        ledger.write()
+    assert path.is_file() and path.read_bytes() == expected
 
 
 def test_editing_a_copy_never_touches_the_original(home, tmp_path_factory):
