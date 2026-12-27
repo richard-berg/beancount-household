@@ -141,6 +141,23 @@ def test_running_balance_proves_no_row_is_missing(tmp_path):
         read(tmp_path, "\n".join(lines))
 
 
+@pytest.mark.parametrize("bad_date", ["bad-date", "2/28/2030", "02/30/2030"])
+def test_refuses_a_bad_date_on_the_oldest_fidelity_row(home, capsys, bad_date):
+    before = '2030-01-02 * "Acme" ""\n  Assets:Bank:Checking  -7 USD\n  Expenses:Food\n'
+    home.ledger(before)
+    home.config(CHECKING)
+    home.file("checking.csv", fidelity([(bad_date, "DEPOSIT", "100"), ("03/01/2030", "SHOP", "-5")]))
+
+    with pytest.raises(bank_files.BankFileError) as error:
+        bank_files.read(home.root / "files" / "checking.csv")
+    message = str(error.value)
+    assert "checking.csv" in message and "row 5" in message and bad_date in message
+
+    assert cli.main(["bank", "rows", str(home.root / "import.toml"), "--write"]) == 1
+    assert capsys.readouterr().err == f"PROBLEM {message}\n"
+    assert home.text() == before
+
+
 # -- step 1: rows --
 
 CHECKING = ("Assets:Bank:Checking", "checking*")

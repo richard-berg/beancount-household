@@ -131,21 +131,29 @@ COLUMNS = ["Run Date", "Action", "Symbol", "Description", "Type", "Price ($)", "
 
 def _fidelity(name: str, text: str) -> Statement:
     """Rows are newest first. There are no bank IDs, so each is identified by its date, amount, text and running balance."""
-    table = [r for r in csv.reader(text.splitlines()) if r]
-    header = next(i for i, r in enumerate(table) if r[0] == "Run Date")
-    if table[header] != COLUMNS:
-        raise BankFileError(f"{name}: its columns have changed: {', '.join(table[header])}")
+    table = csv.reader(text.splitlines())
+    header = next(r for r in table if r and r[0] == "Run Date")
+    if header != COLUMNS:
+        raise BankFileError(f"{name}: its columns have changed: {', '.join(header)}")
     rows: list[Row] = []
     balances: list[D] = []
     seen: Counter[str] = Counter()
     ended = False
-    for r in table[header + 1:]:
-        if not re.fullmatch(r"\d\d/\d\d/\d{4}", r[0].strip()):
-            ended = True
+    for r in table:
+        if not r:
             continue
+        day = r[0].strip()
+        if not re.fullmatch(r"\d\d/\d\d/\d{4}", day):
+            if len(r) == 1:  # Fidelity's small print occupies a single field.
+                ended = True
+                continue
+            raise BankFileError(f"{name}: row {table.line_num}: {day!r} isn't a date in MM/DD/YYYY format")
         if ended or len(r) != len(COLUMNS):
             raise BankFileError(f"{name}: can't read the row for {r[0]}")
-        when = datetime.strptime(r[0].strip(), "%m/%d/%Y").date()
+        try:
+            when = datetime.strptime(day, "%m/%d/%Y").date()
+        except ValueError as e:
+            raise BankFileError(f"{name}: row {table.line_num}: {day!r} isn't a date") from e
         amount, cash = _number(name, "amount", r[10]), _number(name, "cash balance", r[11])
         shares = _number(name, "quantity", r[6] or "0")
         if shares and not r[2]:
