@@ -116,12 +116,15 @@ class Ledger:
         return self._changed.get(key, self._lines[key[0]][key[1]])
 
     def label(self, item, name: str, value, on_posting: bool) -> None:
-        """Add a label under a transaction or posting. A date is written bare, anything else as text."""
+        """Add a label under a transaction or posting. Dates are bare and bank IDs keep their exact text."""
         if name in item.meta:
             if item.meta[name] != value:
                 raise EditError(f"{item.meta['filename']}:{item.meta['lineno']} already has {name} {item.meta[name]!r}, not {value!r}")
             return
-        shown = value.isoformat() if isinstance(value, date) else quote(value)
+        if isinstance(value, date):
+            shown = value.isoformat()
+        else:
+            shown = quote_exact(value) if name == "bank_id" else quote(value)
         self._after[self._at(item)].append(f"{'    ' if on_posting else '  '}{name}: {shown}\n")
 
     def flag(self, txn, flag: str) -> None:

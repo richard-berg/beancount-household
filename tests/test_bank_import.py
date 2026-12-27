@@ -187,6 +187,31 @@ def test_rows_match_once_and_twins_stay_separate(home):
     assert home.text() == after
 
 
+@pytest.mark.parametrize("encoded, decoded, other", [
+    ("a&quot;b", 'a"b', "a'b"),
+    (r"a\b", r"a\b", "a/b"),
+])
+def test_rows_keep_exact_bank_ids_on_matched_and_new_postings(home, encoded, decoded, other):
+    home.ledger('2030-01-02 * "Acme" ""\n  Assets:Bank:Checking  -5 USD\n  Expenses:Food\n')
+    home.file("checking.qfx", qfx([
+        ("20300102", "-5.00", encoded, "ACME"),
+        ("20300103", "-6.00", other, "ACME"),
+        ("20300104", "-7.00", f"new-{encoded}", "ACME"),
+        ("20300105", "-8.00", f"new-{other}", "ACME"),
+    ], "-26.00"))
+    home.config(CHECKING)
+
+    assert home.run("rows") == []
+    entries = home.entries()
+    assert [e.postings[0].meta["bank_id"] for e in entries] == [decoded, other, f"new-{decoded}", f"new-{other}"]
+    assert checks.ledger_problems(entries)[0] == []
+
+    history = home.root / "history" / "2030.beancount"
+    after = history.read_bytes()
+    assert home.run("rows") == []
+    assert history.read_bytes() == after
+
+
 def test_two_cards_can_share_a_bank_id(home):
     home.file("one.qfx", qfx([("20300102", "-5.21", "20300102001", "GIFT CARD")], "-5.21", "2222"))
     home.file("two.qfx", qfx([("20300102", "-5.44", "20300102001", "GIFT CARD")], "-5.44", "3333"))
