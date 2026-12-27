@@ -365,14 +365,67 @@ def test_joining_keeps_labels_and_both_acemoney_lines(home):
 
 
 @pytest.mark.parametrize("posting", ["Expenses:Uncategorized  50.00 USD", "Income:Uncategorized  -50.00 USD"])
-def test_joining_refuses_to_discard_a_posting_with_a_bank_id(home, posting):
+@pytest.mark.parametrize("key", ["bank_id", "ace_id", "memo"])
+def test_joining_refuses_to_discard_a_posting_with_labels(home, posting, key):
     two_halves(home)
-    home.ledger(home.text().replace(posting, posting + "\n" + r'    bank_id: "a\"x;b"'))
+    home.ledger(home.text().replace(posting, posting + "\n" + rf'    {key}: "a\"x;b"'))
     history = home.root / "history" / "2030.beancount"
     before = history.read_bytes()
-    with pytest.raises(bank_import.ImportProblem, match="bank_id"):
+    with pytest.raises(bank_import.ImportProblem, match=key):
         home.run("transfers")
     assert history.read_bytes() == before
+
+
+@pytest.mark.parametrize("labels, missing", [
+    ('#pay\n  ace_id: "1"', "ace_id"),
+    ('ace_id: "1"\n  ^pay\n  purpose: "Acme"', "purpose"),
+    ('ace_id: "1"\n  #pay', "tag"),
+])
+def test_approved_transfer_refuses_to_drop_metadata_after_multiline_text(home, labels, missing):
+    home.ledger(f'''2030-02-10 ! "TRANSFER" "Acme
+  transfer; Acme"
+  {labels}
+  ! Assets:Bank:Checking  -50 USD
+  Income:Uncategorized
+
+2030-02-10 ! "TRANSFER" ""
+  ace_id: "3"
+  ! Assets:Bank:Savings  50 USD
+  Income:Uncategorized
+''')
+    home.config(("Assets:Bank:Checking", "none"), ("Assets:Bank:Savings", "none"),
+                extra='[transfers]\npairs = [["ace:1", "ace:3"]]\n')
+    history = home.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(ledger_edit.EditError, match=missing):
+        home.run("transfers")
+    assert history.read_bytes() == before
+
+
+def test_joining_refuses_to_overwrite_a_posting_ace_id(home):
+    two_halves(home)
+    home.ledger(home.text().replace('  Assets:Bank:Checking', '  ace_id: "1"\n  Assets:Bank:Checking')
+                .replace('    bank_id: "c1"', '    bank_id: "c1"\n    ace_id: "2"'))
+    history = home.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(bank_import.ImportProblem, match="ace_id"):
+        home.run("transfers")
+    assert history.read_bytes() == before
+
+
+def test_joining_keeps_existing_posting_labels(home):
+    two_halves(home)
+    text = home.text().replace('"PAYMENT THANK YOU" ""', '"PAYMENT" "Acme\n  transfer; Acme"\n  ace_id: "3"')
+    home.ledger(text.replace('    bank_id: "k1"', '''    bank_id: "k1"
+    bank_date: 2030-02-10
+    bank_text: "Acme payment"'''))
+    assert home.run("transfers") == []
+    (joined,) = home.entries()
+    meta = joined.postings[1].meta
+    assert (meta["ace_id"], meta["bank_id"]) == ("3", "k1")
+    assert (meta["bank_date"], meta["bank_text"]) == (date(2030, 2, 10), "Acme payment")
+    after = home.text()
+    assert home.run("transfers") == [] and home.text() == after
 
 
 def test_acemoney_entries_can_be_paired_by_hand(home):

@@ -71,8 +71,9 @@ class PayImport:
         other = next(q for q in txn.postings if q is not posting)
         if not set(whole) <= {"ace_id", "bank_id"} or set(whole) & set(kept) or self.ledger.labels(other):
             raise StubError(f"{_where(stub)}: the deposit on {txn.date} has labels that would be lost; move them first")
-        labels = [(k, v) for k, v in (whole | kept).items() if k not in ("bank_date", "bank_text")]
-        labels.append(("bank_text", kept.get("bank_text") or quote(_said(txn))))
+        labels = list((whole | kept).items())
+        if "bank_text" not in kept:
+            labels.append(("bank_text", quote(_said(txn))))
         self.used.add(id(txn))
         self.ledger.delete(txn)
         return Leg(account, amount, _posted(txn, posting), labels)
@@ -137,7 +138,7 @@ class PayImport:
         out = [f"{day} ! {quote(employer_for(stub, self.config)['payee'])} {quote(f'Paycheck {stub.check_date}')}", f"  paystub: {quote(source)}"]
         for x in paid:
             out.append(f"  {x.account}  {money(x.amount)} USD")
-            if x.when and x.when != day:
+            if x.when and x.when != day and "bank_date" not in dict(x.labels):
                 out.append(f"    bank_date: {x.when}")
             out += [f"    {k}: {v}" for k, v in x.labels]
         self.ledger.insert(day, "\n".join(out + _lines(rest)))

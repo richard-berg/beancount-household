@@ -137,6 +137,24 @@ def test_replacing_a_deposit_keeps_a_transaction_bank_id_after_multiline_text(pa
     assert entry.postings[0].meta["bank_id"] == "m1"
 
 
+def test_replacing_a_deposit_keeps_explicit_labels_even_on_the_same_day(pay):
+    pay.ledger('''2030-01-14 * "Acme" "Direct
+  deposit; Acme"
+  ace_id: "1"
+  Assets:Bank:Main  600.00 USD
+    bank_id: "m1"
+    bank_date: 2030-01-14
+    bank_text: "Acme deposit"
+  Income:Uncategorized:Pay  -600.00 USD
+''', SIDE)
+    assert pay.run() == []
+    (entry,) = pay.entries()
+    meta = entry.postings[0].meta
+    assert (meta["ace_id"], meta["bank_id"], meta["bank_date"], meta["bank_text"]) == ("1", "m1", date(2030, 1, 14), "Acme deposit")
+    after = pay.text()
+    assert pay.run() == [] and pay.text() == after
+
+
 @pytest.mark.parametrize("marker", ["#pay", "^pay"])
 def test_replacing_a_deposit_refuses_to_lose_a_transaction_bank_id(pay, marker):
     pay.ledger(f'''2030-01-14 * "Acme" "Direct

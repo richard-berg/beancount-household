@@ -17,6 +17,8 @@ from beancount import loader
 from beancount.core import data, getters
 from beancount.parser import lexer
 
+from .household import reserved
+
 HEADER = re.compile(r"(\d{4}-\d\d-\d\d\s+)([*!]|txn)(?=\s|$)")
 LABEL = re.compile(r"\s+([a-z][\w-]*):\s*(.*)")
 POSTING = re.compile(r"(\s+)([*!] +)?([A-Z][\w-]*(?::[\w-]+)+)")
@@ -95,7 +97,7 @@ class Ledger:
     # -- reading --
 
     def labels(self, item) -> dict[str, str]:
-        """The labels written under a transaction or posting, as typed. Plugins can add others that aren't in the file."""
+        """Copy labels as typed only when we can account for every parsed label."""
         name, n = item.meta["filename"], item.meta["lineno"]
         if isinstance(item, data.Transaction) and not _safe_to_replace(self._lines[name][n - 1]):
             # The first logical EOL points to the line after the whole payee and narration.
@@ -106,15 +108,19 @@ class Ledger:
                 if kind == "EOL":
                     n = start + line - 1
                     break
+            else:
+                raise EditError(f"{name}:{n}: can't find the end of the transaction header; tidy it by hand first")
         out = {}
         while n < len(self._lines[name]) and (m := LABEL.match(self._lines[name][n])):
             if m[1] in out or not _safe_to_replace(m[2]):
                 raise EditError(f"{name}:{n + 1}: can't copy this label safely; tidy it by hand first")
             out[m[1]] = m[2].strip()
             n += 1
-        # A tag or link can separate the header from a bank ID that Beancount still reads.
-        if isinstance(item, data.Transaction) and "bank_id" in item.meta and "bank_id" not in out:
-            raise EditError(f"{name}:{item.meta['lineno']}: can't copy bank_id safely; move it directly below the transaction header")
+        # Tags and links can interrupt a label list. Defaults and plugins can also add labels.
+        parsed = {key for key in item.meta if not reserved(key)}
+        if mismatch := parsed ^ out.keys():
+            keys = ", ".join(sorted(mismatch))
+            raise EditError(f"{name}:{item.meta['lineno']}: can't copy {keys} safely; put labels directly under the header or posting")
         return out
 
     def require_open(self, account: str, day: date) -> None:
@@ -189,6 +195,8 @@ class Ledger:
         name, start, end = self.block(txn)
         if not _safe_to_replace("".join(self._lines[name][start:end])):
             raise EditError(f"{name}:{start + 1} has a comment or incomplete quoted text that would be lost; tidy it by hand first")
+        if txn.tags or txn.links:
+            raise EditError(f"{name}:{start + 1} has tags or links that would be lost; move them first")
         if any((name, n) in self._changed or (name, n) in self._after for n in range(start, end)):
             raise EditError(f"{name}:{start + 1} is already being changed")
         self._deleted.update((name, n) for n in range(start, end))
