@@ -389,6 +389,8 @@ def _joined(ledger: Ledger, sent: Half, got: Half, day: date) -> str:
     head: dict[str, str] = {}
     out = []
     for h in (sent, got):
+        if any(p is not h.posting and "bank_id" in p.meta for p in h.txn.postings):
+            raise ImportProblem(f"{h.txn.date}: joining would lose the bank_id on the uncategorized posting; join by hand")
         labels = ledger.labels(h.posting)
         labels.pop("bank_date", None)
         for k, v in ledger.labels(h.txn).items():

@@ -118,6 +118,22 @@ def test_replacing_a_deposit_keeps_a_transaction_bank_id_after_multiline_text(pa
     assert entry.postings[0].meta["bank_id"] == "m1"
 
 
+@pytest.mark.parametrize("marker", ["#pay", "^pay"])
+def test_replacing_a_deposit_refuses_to_lose_a_transaction_bank_id(pay, marker):
+    pay.ledger(f'''2030-01-14 * "Acme" "Direct
+  deposit; Acme"
+  {marker}
+  bank_id: "m1"
+  Assets:Bank:Main  600.00 USD
+  Income:Uncategorized:Pay  -600.00 USD
+''', SIDE)
+    history = pay.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(ledger_edit.EditError, match="bank_id"):
+        pay.run()
+    assert history.read_bytes() == before
+
+
 def test_entering_a_stub_twice_changes_nothing(pay):
     pay.ledger(MAIN, SIDE)
     pay.run()

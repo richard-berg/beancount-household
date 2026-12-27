@@ -364,6 +364,17 @@ def test_joining_keeps_labels_and_both_acemoney_lines(home):
 """
 
 
+@pytest.mark.parametrize("posting", ["Expenses:Uncategorized  50.00 USD", "Income:Uncategorized  -50.00 USD"])
+def test_joining_refuses_to_discard_a_posting_with_a_bank_id(home, posting):
+    two_halves(home)
+    home.ledger(home.text().replace(posting, posting + "\n" + r'    bank_id: "a\"x;b"'))
+    history = home.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(bank_import.ImportProblem, match="bank_id"):
+        home.run("transfers")
+    assert history.read_bytes() == before
+
+
 def test_acemoney_entries_can_be_paired_by_hand(home):
     half = '2030-02-10 ! "TRANSFER" ""\n  ace_id: "{}"\n  ! Assets:Bank:{}  {} USD\n  Income:Uncategorized\n\n'
     home.ledger(half.format(1, "Checking", -50) + half.format(2, "Savings", 50) + half.format(3, "Savings", 50))

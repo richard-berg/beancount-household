@@ -112,6 +112,9 @@ class Ledger:
                 raise EditError(f"{name}:{n + 1}: can't copy this label safely; tidy it by hand first")
             out[m[1]] = m[2].strip()
             n += 1
+        # A tag or link can separate the header from a bank ID that Beancount still reads.
+        if isinstance(item, data.Transaction) and "bank_id" in item.meta and "bank_id" not in out:
+            raise EditError(f"{name}:{item.meta['lineno']}: can't copy bank_id safely; move it directly below the transaction header")
         return out
 
     def require_open(self, account: str, day: date) -> None:
