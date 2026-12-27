@@ -28,6 +28,7 @@ SPLIT = '''2030-01-15 * "Acme by hand" ""
   Expenses:Tax  200.00 USD
     memo: "all taxes"
 '''
+EUR_SPLIT = SPLIT.replace(" USD", " EUR").replace('ace_id: "4"', 'ace_id: "5"')
 
 
 class Pay:
@@ -96,6 +97,13 @@ def test_an_entered_stub_that_was_changed_is_reported(pay):
     pay.refused("differs from the stub")
 
 
+def test_an_entered_stub_changed_to_eur_is_reported(pay):
+    pay.ledger(MAIN, SIDE)
+    assert pay.run() == []
+    pay.ledger(pay.text().replace(" USD", " EUR"))
+    pay.refused("differs from the stub: expected USD, found EUR")
+
+
 def test_nothing_is_written_without_asking(pay, capsys):
     pay.ledger(MAIN, SIDE)
     before = pay.text()
@@ -147,6 +155,26 @@ def test_a_stub_split_by_hand_gains_what_it_lacks(pay):
 def test_a_stub_split_by_hand_differently(pay):
     pay.ledger(SPLIT.replace("Expenses:Tax", "Income:Other"))
     pay.refused("doesn't match the stub")
+
+
+@pytest.mark.parametrize("entry", [
+    EUR_SPLIT,
+    SPLIT + "  Assets:K401  30.00 EUR\n  Income:Match  -30.00 EUR\n",
+], ids=["eur-paycheck", "eur-employer-match"])
+def test_a_split_with_foreign_currency_is_refused(pay, entry):
+    pay.ledger(entry)
+    pay.refused("doesn't match the stub: expected USD, found EUR")
+
+
+@pytest.mark.parametrize("entries", [(MAIN, SIDE), (SPLIT.replace("2030-01-15", "2030-01-16"),)], ids=["deposits", "split"])
+def test_a_nearby_eur_paycheck_does_not_hide_a_usd_match(pay, entries):
+    pay.ledger(EUR_SPLIT, *entries)
+    assert pay.run() == []
+    assert EUR_SPLIT in pay.text()
+    (paycheck,) = [t for t in pay.entries() if "paystub" in t.meta]
+    assert all(p.units.currency == "USD" for p in paycheck.postings)
+    before = pay.text()
+    assert pay.run() == [] and pay.text() == before
 
 
 def test_labels_are_never_lost(pay):

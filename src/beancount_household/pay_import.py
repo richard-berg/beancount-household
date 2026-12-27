@@ -5,7 +5,7 @@ so an account still adds up to the bank's balance. A stub whose pay is already s
 employer contributions it lacks. If anything about any stub doesn't fit, nothing is changed.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal as D
@@ -50,7 +50,7 @@ class PayImport:
                         for p in t.postings if p.account in banks]
         self.known = {t.meta["paystub"]: t for t in ledger.transactions if "paystub" in t.meta}
 
-    def _deposit(self, stub: Stub, last4: str, account: str, amount: D) -> Leg:
+    def _deposit(self, stub: Stub, last4: str, account: str, amount: D, split_problem: str) -> Leg:
         exception = self.exceptions.get((stub.check_date, last4))
         near = [(abs((_posted(t, p) - stub.check_date).days), _posted(t, p), n) for n, (t, p) in enumerate(self.waiting)
                 if id(t) not in self.used and p.account == account and p.units.number == amount and p.units.currency == "USD"]
@@ -62,8 +62,8 @@ class PayImport:
         if exception:
             return Leg(account, amount, None, [("from", quote("pay stub; no bank record"))])
         if not near:
-            raise StubError(f"{_where(stub)}: no uncategorized deposit of {amount} to {account} within {DAYS} days. "
-                            "If the bank never showed it, add it under [[deposit]]")
+            hint = split_problem or "If the bank never showed it, add it under [[deposit]]"
+            raise StubError(f"{_where(stub)}: no uncategorized deposit of {amount} to {account} within {DAYS} days. {hint}")
         txn, posting = self.waiting[near[0][2]]
         kept, whole = self.ledger.labels(posting), self.ledger.labels(txn)
         other = next(q for q in txn.postings if q is not posting)
@@ -76,19 +76,26 @@ class PayImport:
         return Leg(account, amount, _posted(txn, posting), labels)
 
     def _split_already(self, stub: Stub):
-        """An entry for this stub that was split before, without a label."""
+        """Find an unlabelled USD split and flag a currency mismatch if no USD deposits turn up either."""
         gross = employer_for(stub, self.config)["gross"]
         paid: Counter = Counter()
         for last4, amount in stub.deposits:
             paid[self.config["banks"][last4]] += amount
         near = []
+        problem = ""
         for t in self.ledger.transactions:
             if id(t) in self.used or "paystub" in t.meta or abs((t.date - stub.check_date).days) > DAYS:
                 continue
-            have = _totals(t)
-            if gross in have and all(have[a] == v for a, v in paid.items()):
-                near.append((abs((t.date - stub.check_date).days), t.date, id(t), t, have))
-        return min(near, key=lambda x: x[:3])[3:] if near else None
+            totals = _totals(t)
+            if not any(gross in have and all(have[a] == v for a, v in paid.items()) for have in totals.values()):
+                continue
+            if mismatch := _currency_problem(totals):
+                problem = f"The entry on {t.date} doesn't match the stub: {mismatch}"
+                continue
+            near.append((abs((t.date - stub.check_date).days), t.date, id(t), t, totals["USD"]))
+        if near:
+            return min(near, key=lambda x: x[:3])[3:], ""
+        return None, problem
 
     def add(self, stub: Stub) -> str:
         """Plan one stub. Returns what was done with it."""
@@ -103,12 +110,16 @@ class PayImport:
                 if "account" in exception:
                     expected[self.config["banks"][last4]] -= amount
                     expected[exception["account"]] += amount
-            if _nonzero(expected) != _nonzero(_totals(self.known[source])):
+            totals = _totals(self.known[source])
+            if mismatch := _currency_problem(totals):
+                raise StubError(f"{source}: the ledger's entry differs from the stub: {mismatch}")
+            if _nonzero(expected) != _nonzero(totals["USD"]):
                 raise StubError(f"{source}: the ledger's entry differs from the stub")
             return "already in the ledger"
-        if found := self._split_already(stub):
+        found, split_problem = self._split_already(stub)
+        if found:
             return self._complete(stub, source, parts, want, *found)
-        paid = [self._deposit(stub, n, self.config["banks"][n], a) for n, a in stub.deposits]
+        paid = [self._deposit(stub, n, self.config["banks"][n], a, split_problem) for n, a in stub.deposits]
         rest = parts[len(stub.deposits):]
         dated = [(x.account, x.when) for x in paid if x.when]
         day = common_date(dated or [(x.account, stub.check_date) for x in paid], self.balances, self.open)
@@ -158,11 +169,16 @@ def _said(txn) -> str:
     return " ".join(dict.fromkeys(x for x in (txn.payee, txn.narration) if x))
 
 
-def _totals(txn) -> Counter:
-    out: Counter = Counter()
+def _totals(txn) -> dict[str, Counter]:
+    out: dict[str, Counter] = defaultdict(Counter)
     for p in txn.postings:
-        out[p.account] += p.units.number
+        out[p.units.currency][p.account] += p.units.number
     return out
+
+
+def _currency_problem(totals: dict[str, Counter]) -> str:
+    foreign = sorted(totals.keys() - {"USD"})
+    return f"expected USD, found {', '.join(foreign)}" if foreign else ""
 
 
 def _nonzero(totals: Counter) -> dict[str, D]:
