@@ -62,8 +62,10 @@ class PayImport:
         if exception:
             return Leg(account, amount, None, [("from", quote("pay stub; no bank record"))])
         if not near:
-            hint = split_problem or "If the bank never showed it, add it under [[deposit]]"
-            raise StubError(f"{_where(stub)}: no uncategorized deposit of {amount} to {account} within {DAYS} days. {hint}")
+            if split_problem:
+                raise StubError(f"{_where(stub)}: {split_problem}")
+            raise StubError(f"{_where(stub)}: no uncategorized deposit of {amount} to {account} within {DAYS} days. "
+                            "If the bank never showed it, add it under [[deposit]]")
         txn, posting = self.waiting[near[0][2]]
         kept, whole = self.ledger.labels(posting), self.ledger.labels(txn)
         other = next(q for q in txn.postings if q is not posting)
@@ -76,26 +78,32 @@ class PayImport:
         return Leg(account, amount, _posted(txn, posting), labels)
 
     def _split_already(self, stub: Stub):
-        """Find an unlabelled USD split and flag a currency mismatch if no USD deposits turn up either."""
+        """Find a USD split, keeping a currency error in case there are no matching USD deposits."""
         gross = employer_for(stub, self.config)["gross"]
         paid: Counter = Counter()
         for last4, amount in stub.deposits:
             paid[self.config["banks"][last4]] += amount
-        near = []
-        problem = ""
+        near, foreign = [], []
         for t in self.ledger.transactions:
-            if id(t) in self.used or "paystub" in t.meta or abs((t.date - stub.check_date).days) > DAYS:
+            days = abs((t.date - stub.check_date).days)
+            if id(t) in self.used or "paystub" in t.meta or days > DAYS:
                 continue
             totals = _totals(t)
-            if not any(gross in have and all(have[a] == v for a, v in paid.items()) for have in totals.values()):
+            if not any(gross in have for have in totals.values()):
+                continue
+            # The deposits can be in different currencies. Recognize the split without adding unlike units.
+            if not all(any(have[a] == v for have in totals.values()) for a, v in paid.items()):
                 continue
             if mismatch := _currency_problem(totals):
-                problem = f"The entry on {t.date} doesn't match the stub: {mismatch}"
-                continue
-            near.append((abs((t.date - stub.check_date).days), t.date, id(t), t, totals["USD"]))
+                foreign.append((days, t.date, mismatch))
+            else:
+                near.append((days, t.date, id(t), t, totals["USD"]))
         if near:
             return min(near, key=lambda x: x[:3])[3:], ""
-        return None, problem
+        if foreign:
+            _, day, mismatch = min(foreign)
+            return None, f"the entry on {day} doesn't match the stub: {mismatch}"
+        return None, ""
 
     def add(self, stub: Stub) -> str:
         """Plan one stub. Returns what was done with it."""
@@ -119,6 +127,8 @@ class PayImport:
         found, split_problem = self._split_already(stub)
         if found:
             return self._complete(stub, source, parts, want, *found)
+        if split_problem and not stub.deposits:
+            raise StubError(f"{source}: {split_problem}")
         paid = [self._deposit(stub, n, self.config["banks"][n], a, split_problem) for n, a in stub.deposits]
         rest = parts[len(stub.deposits):]
         dated = [(x.account, x.when) for x in paid if x.when]
