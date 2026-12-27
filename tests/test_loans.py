@@ -133,6 +133,22 @@ def test_asks_when_the_terms_do_not_fit(home, owed, change, reason):
     assert reason in asked and split(home) == []
 
 
+def test_exact_payoff_and_later_payments_wait_for_review(home):
+    home.ledger(START.replace("100000.00", "995.02"))
+    [asked] = pay(home, ("20300301", "1000.00"), ("20300401", "1000.00"), ("20300501", "1000.00"))
+    assert "2030-03-01" in asked and "only 995.02 is owed, so it's the last one" in asked
+    assert "2 later ones wait" in asked
+    assert split(home) == []
+    assert home.text().count("Expenses:Uncategorized:Mortgage  1000.00 USD") == 3
+
+
+def test_splits_a_payment_that_leaves_one_cent_owed(home):
+    home.ledger(START.replace("100000.00", "995.03"))
+    assert pay(home, ("20300301", "1000.00")) == []
+    assert split(home) == [("03-01", "4.98", "995.02", "")]
+    assert sum(p.units.number for t in home.entries() for p in t.postings if p.account == "Liabilities:Loans:Home") == D("-0.01")
+
+
 @pytest.mark.parametrize("old, new, reason", [
     ("  loan_rate: 6\n", "", "needs loan_rate"),
     ("loan_rate: 6", "loan_rate: 600", "yearly percentage"),

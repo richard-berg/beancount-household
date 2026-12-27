@@ -134,7 +134,7 @@ def _split(ledger: Ledger, loan: Loan, txn, posting, owed: D, last: tuple[date, 
         return "the ledger shows nothing owed"
     if principal <= 0:
         return f"the regular payment doesn't cover {money(interest)} of interest"
-    if principal > owed:
+    if principal >= owed:
         return f"only {money(owed)} is owed, so it's the last one"
     if escrow < 0:
         return f"it's {money(-escrow)} less than the regular payment"
