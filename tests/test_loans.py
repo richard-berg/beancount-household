@@ -37,12 +37,16 @@ def terms(home, text):
     (home.root / "accounts.beancount").write_text(ACCOUNTS + text)
 
 
-def pay(home, *payments, extra=PLACE):
-    """Load payments of (date, amount) from the bank's file, then split them."""
+def load_payments(home, payments, extra=PLACE):
+    """Load payments of (date, amount) from the bank's file."""
     total = -sum(D(a) for _, a in payments)
     home.file("checking.qfx", qfx([(d, f"-{a}", f"c{d}{n}", "ACME MORTGAGE ACH") for n, (d, a) in enumerate(payments)], total, as_of="20300630", end="20300630"))
     home.config(CHECKING, extra=extra)
     home.run("rows")
+
+
+def pay(home, *payments, extra=PLACE):
+    load_payments(home, payments, extra)
     return home.run("loans")
 
 
@@ -133,20 +137,29 @@ def test_asks_when_the_terms_do_not_fit(home, owed, change, reason):
     assert reason in asked and split(home) == []
 
 
-def test_exact_payoff_and_later_payments_wait_for_review(home):
+@pytest.mark.parametrize("paid, reason", [
+    ("1000.00", "only 995.02 is owed, so it's the last one"),
+    ("1050.00", "only 995.02 is owed, so it's the last one"),
+    ("999.99", "0.01 less than the regular payment"),
+])
+def test_leaves_a_final_or_short_payment_and_later_payments_alone(home, paid, reason):
     home.ledger(START.replace("100000.00", "995.02"))
-    [asked] = pay(home, ("20300301", "1000.00"), ("20300401", "1000.00"), ("20300501", "1000.00"))
-    assert "2030-03-01" in asked and "only 995.02 is owed, so it's the last one" in asked
+    load_payments(home, [("20300301", paid), ("20300401", "1000.00"), ("20300501", "1000.00")])
+    before = home.text()
+
+    [asked] = home.run("loans")
+    assert "2030-03-01" in asked and reason in asked
     assert "2 later ones wait" in asked
+    assert home.text() == before
     assert split(home) == []
-    assert home.text().count("Expenses:Uncategorized:Mortgage  1000.00 USD") == 3
 
 
 def test_splits_a_payment_that_leaves_one_cent_owed(home):
     home.ledger(START.replace("100000.00", "995.03"))
     assert pay(home, ("20300301", "1000.00")) == []
     assert split(home) == [("03-01", "4.98", "995.02", "")]
-    assert sum(p.units.number for t in home.entries() for p in t.postings if p.account == "Liabilities:Loans:Home") == D("-0.01")
+    balance = sum(p.units.number for t in home.entries() for p in t.postings if p.account == "Liabilities:Loans:Home")
+    assert balance == D("-0.01")
 
 
 @pytest.mark.parametrize("old, new, reason", [
