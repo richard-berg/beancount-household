@@ -22,7 +22,7 @@ from beancount.core import data
 
 from . import bank_files, household, loans, status
 from .bank_files import Row, Statement
-from .ledger_edit import Ledger, money, quote
+from .ledger_edit import Ledger, money, quote, quote_exact
 
 MATCH_DAYS = 6  # a bank row and the entry for it can be this far apart
 TRANSFER_DAYS = 7  # and the two halves of a transfer, this far
@@ -257,7 +257,7 @@ def apply_rows(ledger: Ledger, plan: RowPlan, places: list[Place]) -> None:
         account, amount = other_side(row, s.account.account, places)
         ledger.insert(row.date, "\n".join((
             f"{row.date} ! {quote(row.payee)} {quote(row.memo)}", f"  {s.account.account}  {money(row.amount)} USD",
-            f"    bank_id: {quote(row.bank_id)}", f"  {account}  {amount}")))
+            f"    bank_id: {quote_exact(row.bank_id)}", f"  {account}  {amount}")))
 
 
 # -- step 2: transfers --
@@ -389,17 +389,22 @@ def _joined(ledger: Ledger, sent: Half, got: Half, day: date) -> str:
     head: dict[str, str] = {}
     out = []
     for h in (sent, got):
+        other = next(p for p in h.txn.postings if p is not h.posting)
+        if discarded := ledger.labels(other):
+            keys = ", ".join(discarded)
+            raise ImportProblem(f"{h.txn.date}: joining would lose {keys} on the uncategorized posting; join by hand")
         labels = ledger.labels(h.posting)
-        labels.pop("bank_date", None)
         for k, v in ledger.labels(h.txn).items():
             if k == "ace_id":
+                if k in labels:
+                    raise ImportProblem(f"{h.txn.date}: both the transaction and its posting have an ace_id; join by hand")
                 labels[k] = v  # on its own side, so each keeps the line AceMoney imported
             elif head.setdefault(k, v) != v:
                 raise ImportProblem(f"{h.txn.date}: the two halves have a different {k}; join them by hand")
         if h.when != day:
-            labels["bank_date"] = h.when.isoformat()
+            labels.setdefault("bank_date", h.when.isoformat())
         if h is got and h.text:
-            labels["bank_text"] = quote(h.text)
+            labels.setdefault("bank_text", quote(h.text))
         out.append(f"  {h.account}  {money(h.amount)} USD")
         out += [f"    {k}: {v}" for k, v in labels.items()]
     lines = [f"{day} ! {quote(sent.txn.payee)} {quote(sent.txn.narration)}", *(f"  {k}: {v}" for k, v in head.items())]

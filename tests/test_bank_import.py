@@ -187,6 +187,31 @@ def test_rows_match_once_and_twins_stay_separate(home):
     assert home.text() == after
 
 
+@pytest.mark.parametrize("encoded, decoded, other", [
+    ("a&quot;b", 'a"b', "a'b"),
+    (r"a\b", r"a\b", "a/b"),
+])
+def test_rows_keep_exact_bank_ids_on_matched_and_new_postings(home, encoded, decoded, other):
+    home.ledger('2030-01-02 * "Acme" ""\n  Assets:Bank:Checking  -5 USD\n  Expenses:Food\n')
+    home.file("checking.qfx", qfx([
+        ("20300102", "-5.00", encoded, "ACME"),
+        ("20300103", "-6.00", other, "ACME"),
+        ("20300104", "-7.00", f"new-{encoded}", "ACME"),
+        ("20300105", "-8.00", f"new-{other}", "ACME"),
+    ], "-26.00"))
+    home.config(CHECKING)
+
+    assert home.run("rows") == []
+    entries = home.entries()
+    assert [e.postings[0].meta["bank_id"] for e in entries] == [decoded, other, f"new-{decoded}", f"new-{other}"]
+    assert checks.ledger_problems(entries)[0] == []
+
+    history = home.root / "history" / "2030.beancount"
+    after = history.read_bytes()
+    assert home.run("rows") == []
+    assert history.read_bytes() == after
+
+
 def test_two_cards_can_share_a_bank_id(home):
     home.file("one.qfx", qfx([("20300102", "-5.21", "20300102001", "GIFT CARD")], "-5.21", "2222"))
     home.file("two.qfx", qfx([("20300102", "-5.44", "20300102001", "GIFT CARD")], "-5.44", "3333"))
@@ -270,6 +295,54 @@ def test_a_card_payment_becomes_one_transfer(home):
     assert home.text() == after
 
 
+@pytest.fixture
+def owner_home(home):
+    main = home.root / "main.beancount"
+    main.write_text('plugin "beancount_household.plugins.owner"\n' + main.read_text())
+    accounts = home.root / "accounts.beancount"
+    accounts.write_text(ACCOUNTS.replace('  number: "0000001111"', '  owner: "joint"\n  number: "0000001111"'))
+    two_halves(home)
+    return home
+
+
+def test_joining_copies_only_authored_owners(owner_home):
+    home = owner_home
+    home.ledger(home.text().replace('    bank_id: "k1"', '    bank_id: "k1"\n    owner: "mine"'))
+    assert home.run("transfers") == []
+    (entry,) = home.entries()
+    assert [(p.meta["bank_id"], p.meta["owner"]) for p in entry.postings] == [("c1", "joint"), ("k1", "mine")]
+    assert [line for line in home.text().splitlines() if "owner:" in line] == ['    owner: "mine"']
+
+
+@pytest.mark.parametrize("gap", ["", "    ; keep this label\n"])
+def test_owner_plugin_does_not_hide_an_authored_owner_on_a_discarded_posting(owner_home, gap):
+    home = owner_home
+    posting = "Expenses:Uncategorized  50.00 USD"
+    home.ledger(home.text().replace(posting, posting + f'\n{gap}    owner: "joint"'))
+    history = home.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(ledger_edit.EditError if gap else bank_import.ImportProblem, match="owner"):
+        home.run("transfers")
+    assert history.read_bytes() == before
+
+
+def test_transfer_keeps_escaped_bank_ids_with_semicolons(home):
+    home.file("checking.qfx", qfx([("20300212", "-50.00", "a&quot;x;b", "ONEBANK AUTOPAY")], "-50.00"))
+    home.file("one.qfx", qfx([("20300210", "50.00", r"c\&quot;y;d", "PAYMENT")], "50.00", "2222"))
+    home.config(CHECKING, CARD)
+
+    assert home.run("rows") == []
+    assert home.run("transfers") == []
+    (entry,) = home.entries()
+    assert [p.meta["bank_id"] for p in entry.postings] == ['a"x;b', r'c\"y;d']
+
+    history = home.root / "history" / "2030.beancount"
+    after = history.read_bytes()
+    assert home.run("rows") == []
+    assert home.run("transfers") == []
+    assert history.read_bytes() == after
+
+
 @pytest.mark.parametrize("change", [
     {"sent": "OTHERBANK AUTOPAY"},  # names a different bank
     {"sent": "ACME CORP PAYMENT"},  # never a transfer
@@ -320,6 +393,70 @@ def test_joining_keeps_labels_and_both_acemoney_lines(home):
     bank_date: 2030-02-11
     bank_text: "PAYMENT THANKS"
 """
+
+
+@pytest.mark.parametrize("posting", ["Expenses:Uncategorized  50.00 USD", "Income:Uncategorized  -50.00 USD"])
+@pytest.mark.parametrize("key", ["bank_id", "ace_id", "memo"])
+def test_joining_refuses_to_discard_a_posting_with_labels(home, posting, key):
+    two_halves(home)
+    home.ledger(home.text().replace(posting, posting + "\n" + rf'    {key}: "a\"x;b"'))
+    history = home.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(bank_import.ImportProblem, match=key):
+        home.run("transfers")
+    assert history.read_bytes() == before
+
+
+@pytest.mark.parametrize("labels, missing", [
+    ('#pay\n  ace_id: "1"', "ace_id"),
+    ('ace_id: "1"\n  ^pay\n  purpose: "Acme"', "purpose"),
+    ('ace_id: "1"\n  #pay', "tag"),
+])
+def test_approved_transfer_refuses_to_drop_metadata_after_multiline_text(home, labels, missing):
+    home.ledger(f'''2030-02-10 ! "TRANSFER" "Acme
+  transfer; Acme"
+  {labels}
+  ! Assets:Bank:Checking  -50 USD
+  Income:Uncategorized
+
+2030-02-10 ! "TRANSFER" ""
+  ace_id: "3"
+  ! Assets:Bank:Savings  50 USD
+  Income:Uncategorized
+''')
+    home.config(("Assets:Bank:Checking", "none"), ("Assets:Bank:Savings", "none"),
+                extra='[transfers]\npairs = [["ace:1", "ace:3"]]\n')
+    history = home.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(ledger_edit.EditError, match=missing):
+        home.run("transfers")
+    assert history.read_bytes() == before
+
+
+def test_joining_refuses_to_overwrite_a_posting_ace_id(home):
+    two_halves(home)
+    home.ledger(home.text().replace('  Assets:Bank:Checking', '  ace_id: "1"\n  Assets:Bank:Checking')
+                .replace('    bank_id: "c1"', '    bank_id: "c1"\n    ace_id: "2"'))
+    history = home.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(bank_import.ImportProblem, match="ace_id"):
+        home.run("transfers")
+    assert history.read_bytes() == before
+
+
+def test_joining_keeps_existing_posting_labels(home):
+    two_halves(home)
+    text = home.text().replace('"PAYMENT THANK YOU" ""', '"PAYMENT" "Acme\n  transfer; Acme"\n  ace_id: "3"')
+    home.ledger(text.replace('    bank_id: "k1"', '''    bank_id: "k1"
+    bank_date: 2030-02-10
+    bank_text: "Acme payment"'''))
+    assert home.run("transfers") == []
+    (joined,) = home.entries()
+    meta = joined.postings[1].meta
+    assert (meta["ace_id"], meta["bank_id"]) == ("3", "k1")
+    assert (meta["bank_date"], meta["bank_text"]) == (date(2030, 2, 10), "Acme payment")
+    after = home.text()
+    assert home.run("transfers") == [] and home.text() == after
 
 
 def test_acemoney_entries_can_be_paired_by_hand(home):
@@ -566,6 +703,26 @@ def test_refuses_to_lose_a_comment(home):
     ledger = ledger_edit.Ledger(home.root / "main.beancount")
     with pytest.raises(ledger_edit.EditError, match="comment"):
         ledger.delete(ledger.transactions[0])
+
+
+@pytest.mark.parametrize("bank_id", [r'"a\"b"', r'"a\\"'])
+def test_refuses_a_comment_after_an_escaped_bank_id(home, bank_id):
+    home.ledger('2030-01-02 * "Acme" ""\n  Assets:Bank:Checking  -5 USD\n'
+                f'    bank_id: {bank_id}  ; keep "this note"\n  Expenses:Food\n')
+    ledger = ledger_edit.Ledger(home.root / "main.beancount")
+    (txn,) = ledger.transactions
+    with pytest.raises(ledger_edit.EditError, match="can't copy this label"):
+        ledger.labels(txn.postings[0])
+    with pytest.raises(ledger_edit.EditError, match="comment"):
+        ledger.delete(txn)
+
+
+def test_refuses_to_copy_only_the_first_line_of_a_bank_id(home):
+    home.ledger('2030-01-02 * "Acme" ""\n  Assets:Bank:Checking  -5 USD\n'
+                '    bank_id: "first\n    second"\n  Expenses:Food\n')
+    ledger = ledger_edit.Ledger(home.root / "main.beancount")
+    with pytest.raises(ledger_edit.EditError, match="can't copy this label"):
+        ledger.labels(ledger.transactions[0].postings[0])
 
 
 def test_command_reports_a_problem_without_a_traceback(home, capsys):

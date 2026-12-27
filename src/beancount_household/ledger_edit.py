@@ -10,11 +10,16 @@ import os
 import re
 from collections import defaultdict
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from beancount import loader
 from beancount.core import data, getters
+from beancount.parser import lexer
+
+from . import labels
+from .household import reserved
 
 HEADER = re.compile(r"(\d{4}-\d\d-\d\d\s+)([*!]|txn)(?=\s|$)")
 LABEL = re.compile(r"\s+([a-z][\w-]*):\s*(.*)")
@@ -55,6 +60,20 @@ def lines(text: str) -> list[str]:
     return [line for line in re.split(r"(?<=\n)", text) if line]
 
 
+def _safe_to_replace(text: str) -> bool:
+    """Refuse comments and partial strings. A quoted string can span several lines of a transaction."""
+    chars = iter(text)
+    quoted = False
+    for char in chars:
+        if quoted and char == "\\":
+            next(chars, None)  # An escaped quote or backslash is part of the string.
+        elif char == '"':
+            quoted = not quoted
+        elif not quoted and char == ";":
+            return False
+    return not quoted
+
+
 class Ledger:
     def __init__(self, main):
         self.main = str(Path(main).resolve())
@@ -71,6 +90,8 @@ class Ledger:
         texts = {f: Path(f).read_bytes().decode("utf-8") for f in self.files}
         self._windows = {f for f, t in texts.items() if t.count("\n") == t.count("\r\n") > 0}  # put back when writing
         self._lines = {f: lines(t.replace("\r\n", "\n") if f in self._windows else t) for f, t in texts.items()}
+        self._owner_plugin = any(module == "beancount_household.plugins.owner" for module, _ in options["plugin"])
+        self._postings_without_owner: dict[str, set[int]] = {}
         self._changed: dict[tuple[str, int], str] = {}
         self._after: dict[tuple[str, int], list[str]] = defaultdict(list)
         self._deleted: set[tuple[str, int]] = set()
@@ -80,14 +101,40 @@ class Ledger:
     # -- reading --
 
     def labels(self, item) -> dict[str, str]:
-        """The labels written under a transaction or posting, as typed. Plugins can add others that aren't in the file."""
+        """Copy labels as typed only when we can account for every parsed label."""
         name, n = item.meta["filename"], item.meta["lineno"]
+        source_line = n
+        if isinstance(item, data.Transaction) and not _safe_to_replace(self._lines[name][n - 1]):
+            # The first logical EOL points to the line after the whole payee and narration.
+            _, start, end = self.block(item)
+            for kind, line, _, _ in lexer.lex_iter_string("".join(self._lines[name][start:end])):
+                if kind == "error":
+                    raise EditError(f"{name}:{n}: can't read the transaction header safely; tidy it by hand first")
+                if kind == "EOL":
+                    n = start + line - 1
+                    break
+            else:
+                raise EditError(f"{name}:{n}: can't find the end of the transaction header; tidy it by hand first")
         out = {}
         while n < len(self._lines[name]) and (m := LABEL.match(self._lines[name][n])):
-            if m[1] in out or ";" in re.sub(r'"[^"]*"', "", m[2]):
+            if m[1] in out or not _safe_to_replace(m[2]):
                 raise EditError(f"{name}:{n + 1}: can't copy this label safely; tidy it by hand first")
             out[m[1]] = m[2].strip()
             n += 1
+        parsed = {key for key in item.meta if not reserved(key)}
+        if self._owner_plugin and isinstance(item, data.Posting) and "owner" in parsed and "owner" not in out:
+            # A comment can interrupt the label list. Check the original posting before treating owner as generated.
+            if name not in self._postings_without_owner:
+                source = BytesIO("".join(self._lines[name]).encode("utf-8"))
+                self._postings_without_owner[name] = {
+                    line for _, line, place, fields in labels._scopes(source)
+                    if place == "posting" and not any(field.key == "owner" for field in fields)
+                }
+            if source_line in self._postings_without_owner[name]:
+                parsed.remove("owner")
+        if mismatch := parsed ^ out.keys():
+            keys = ", ".join(sorted(mismatch))
+            raise EditError(f"{name}:{item.meta['lineno']}: can't copy {keys} safely; put labels directly under the header or posting")
         return out
 
     def require_open(self, account: str, day: date) -> None:
@@ -116,12 +163,17 @@ class Ledger:
         return self._changed.get(key, self._lines[key[0]][key[1]])
 
     def label(self, item, name: str, value, on_posting: bool) -> None:
-        """Add a label under a transaction or posting. A date is written bare, anything else as text."""
+        """Add a label under a transaction or posting. Dates are bare and bank IDs keep their exact text."""
         if name in item.meta:
             if item.meta[name] != value:
                 raise EditError(f"{item.meta['filename']}:{item.meta['lineno']} already has {name} {item.meta[name]!r}, not {value!r}")
             return
-        shown = value.isoformat() if isinstance(value, date) else quote(value)
+        if isinstance(value, date):
+            shown = value.isoformat()
+        elif name == "bank_id":
+            shown = quote_exact(value)
+        else:
+            shown = quote(value)
         self._after[self._at(item)].append(f"{'    ' if on_posting else '  '}{name}: {shown}\n")
 
     def flag(self, txn, flag: str) -> None:
@@ -155,8 +207,10 @@ class Ledger:
 
     def delete(self, txn) -> None:
         name, start, end = self.block(txn)
-        if any(";" in re.sub(r'"[^"]*"', "", line) for line in self._lines[name][start:end]):
-            raise EditError(f"{name}:{start + 1} has a comment that would be lost; move it first")
+        if not _safe_to_replace("".join(self._lines[name][start:end])):
+            raise EditError(f"{name}:{start + 1} has a comment or incomplete quoted text that would be lost; tidy it by hand first")
+        if txn.tags or txn.links:
+            raise EditError(f"{name}:{start + 1} has tags or links that would be lost; move them first")
         if any((name, n) in self._changed or (name, n) in self._after for n in range(start, end)):
             raise EditError(f"{name}:{start + 1} is already being changed")
         self._deleted.update((name, n) for n in range(start, end))
