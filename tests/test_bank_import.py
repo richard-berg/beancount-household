@@ -400,6 +400,23 @@ def test_reconcile_marks_only_what_is_proven(home):
     assert not checks.ledger_problems(home.entries_all(), household.load(home.root / "main.beancount"))[1]["reconciled_without_proof"]
 
 
+@pytest.mark.parametrize("posted, expected_day", [
+    ("20300329", date(2030, 3, 30)),
+    ("20300330", date(2030, 3, 31)),
+])
+def test_later_rows_cannot_extend_a_trusted_balance(home, posted, expected_day):
+    home.file("checking-march.qfx", qfx([(posted, "50.00", "a", "ACME")], "50.00", as_of="20300330", end="20300330"))
+    # April's balance predates the refund, so only the rows can be used. Together they leave the total unchanged.
+    april = [("20300401", "-5.00", "b", "SHOP"), ("20300402", "5.00", "c", "REFUND")]
+    home.file("checking-april.qfx", qfx(april, "45.00", as_of="20300401", start="20300401", end="20300430"))
+    home.config(CHECKING)
+    assert home.run("rows") == []
+    assert home.run("reconcile") == []
+    assert [(e.payee, e.flag) for e in home.entries()] == [("ACME", "*"), ("SHOP", "!"), ("REFUND", "!")]
+    (balance,) = [e for e in home.entries_all() if isinstance(e, data.Balance)]
+    assert (balance.date, balance.amount.number) == (expected_day, D("50.00"))
+
+
 def test_an_estimate_is_never_reconciled(home, capsys):
     entry = """\
 2030-02-{day} {flag} "Bus" ""{label}
