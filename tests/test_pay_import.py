@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import date
 from decimal import Decimal as D
 
+import openpyxl
 import pytest
 from beancount.core import data
 from test_paystubs import CONFIG, DATES, WorkdayPage, mock_pdfs, payslip
@@ -167,6 +168,21 @@ def test_a_stub_split_by_hand_gains_what_it_lacks(pay):
     assert [(p.account, p.units.number) for p in entry.postings[5:]] == [("Assets:K401", D(30)), ("Income:Match", D(-30))]
     before = pay.text()
     assert pay.run() == [] and pay.text() == before
+
+
+def test_a_usd_split_can_omit_a_zero_deposit(pay):
+    workbook = openpyxl.load_workbook(pay.stub)
+    for _, account, amount in workbook.active.iter_rows(max_col=3):
+        if account.value == "******1111":
+            amount.value = 700
+        elif account.value == "******2222":
+            amount.value = 0
+    workbook.save(pay.stub)
+    pay.ledger(SPLIT.replace("600.00 USD\n  Assets:Bank:Side  100.00 USD", "700.00 USD"))
+    assert pay.run() == []
+    (entry,) = pay.entries()
+    assert entry.meta["paystub"] == "stub.xlsx p1" and entry.meta["ace_id"] == "4"
+    assert all(p.account != "Assets:Bank:Side" for p in entry.postings)
 
 
 def test_a_stub_split_by_hand_differently(pay):

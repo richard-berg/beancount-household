@@ -188,6 +188,8 @@ def _totals(txn) -> dict[str, Counter]:
 def _possible_deposit(totals: dict[str, Counter], account: str, amount: D) -> bool:
     # A mixed account can only lead to a currency diagnostic. Its amounts cannot be added.
     amounts = [have[account] for have in totals.values() if account in have]
+    if not amounts:
+        return amount == 0
     return len(amounts) > 1 or amount in amounts
 
 
