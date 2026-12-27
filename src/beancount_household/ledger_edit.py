@@ -55,6 +55,11 @@ def lines(text: str) -> list[str]:
     return [line for line in re.split(r"(?<=\n)", text) if line]
 
 
+def _has_comment(line: str) -> bool:
+    """Ignore semicolons inside quoted strings, where a backslash escapes the next character."""
+    return ";" in re.sub(r'"(?:[^"\\]|\\.)*"', "", line)
+
+
 class Ledger:
     def __init__(self, main):
         self.main = str(Path(main).resolve())
@@ -84,7 +89,7 @@ class Ledger:
         name, n = item.meta["filename"], item.meta["lineno"]
         out = {}
         while n < len(self._lines[name]) and (m := LABEL.match(self._lines[name][n])):
-            if m[1] in out or ";" in re.sub(r'"[^"]*"', "", m[2]):
+            if m[1] in out or _has_comment(m[2]):
                 raise EditError(f"{name}:{n + 1}: can't copy this label safely; tidy it by hand first")
             out[m[1]] = m[2].strip()
             n += 1
@@ -123,8 +128,10 @@ class Ledger:
             return
         if isinstance(value, date):
             shown = value.isoformat()
+        elif name == "bank_id":
+            shown = quote_exact(value)
         else:
-            shown = quote_exact(value) if name == "bank_id" else quote(value)
+            shown = quote(value)
         self._after[self._at(item)].append(f"{'    ' if on_posting else '  '}{name}: {shown}\n")
 
     def flag(self, txn, flag: str) -> None:
@@ -158,7 +165,7 @@ class Ledger:
 
     def delete(self, txn) -> None:
         name, start, end = self.block(txn)
-        if any(";" in re.sub(r'"[^"]*"', "", line) for line in self._lines[name][start:end]):
+        if any(_has_comment(line) for line in self._lines[name][start:end]):
             raise EditError(f"{name}:{start + 1} has a comment that would be lost; move it first")
         if any((name, n) in self._changed or (name, n) in self._after for n in range(start, end)):
             raise EditError(f"{name}:{start + 1} is already being changed")
