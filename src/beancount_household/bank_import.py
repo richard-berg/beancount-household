@@ -22,7 +22,7 @@ from beancount.core import data
 
 from . import bank_files, household, loans, status
 from .bank_files import Row, Statement
-from .ledger_edit import Ledger, money, quote
+from .ledger_edit import Ledger, money, quote, quote_exact
 
 MATCH_DAYS = 6  # a bank row and the entry for it can be this far apart
 TRANSFER_DAYS = 7  # and the two halves of a transfer, this far
@@ -257,7 +257,7 @@ def apply_rows(ledger: Ledger, plan: RowPlan, places: list[Place]) -> None:
         account, amount = other_side(row, s.account.account, places)
         ledger.insert(row.date, "\n".join((
             f"{row.date} ! {quote(row.payee)} {quote(row.memo)}", f"  {s.account.account}  {money(row.amount)} USD",
-            f"    bank_id: {quote(row.bank_id)}", f"  {account}  {amount}")))
+            f"    bank_id: {quote_exact(row.bank_id)}", f"  {account}  {amount}")))
 
 
 # -- step 2: transfers --

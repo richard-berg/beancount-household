@@ -187,6 +187,31 @@ def test_rows_match_once_and_twins_stay_separate(home):
     assert home.text() == after
 
 
+@pytest.mark.parametrize("encoded, decoded, other", [
+    ("a&quot;b", 'a"b', "a'b"),
+    (r"a\b", r"a\b", "a/b"),
+])
+def test_rows_keep_exact_bank_ids_on_matched_and_new_postings(home, encoded, decoded, other):
+    home.ledger('2030-01-02 * "Acme" ""\n  Assets:Bank:Checking  -5 USD\n  Expenses:Food\n')
+    home.file("checking.qfx", qfx([
+        ("20300102", "-5.00", encoded, "ACME"),
+        ("20300103", "-6.00", other, "ACME"),
+        ("20300104", "-7.00", f"new-{encoded}", "ACME"),
+        ("20300105", "-8.00", f"new-{other}", "ACME"),
+    ], "-26.00"))
+    home.config(CHECKING)
+
+    assert home.run("rows") == []
+    entries = home.entries()
+    assert [e.postings[0].meta["bank_id"] for e in entries] == [decoded, other, f"new-{decoded}", f"new-{other}"]
+    assert checks.ledger_problems(entries)[0] == []
+
+    history = home.root / "history" / "2030.beancount"
+    after = history.read_bytes()
+    assert home.run("rows") == []
+    assert history.read_bytes() == after
+
+
 def test_two_cards_can_share_a_bank_id(home):
     home.file("one.qfx", qfx([("20300102", "-5.21", "20300102001", "GIFT CARD")], "-5.21", "2222"))
     home.file("two.qfx", qfx([("20300102", "-5.44", "20300102001", "GIFT CARD")], "-5.44", "3333"))
@@ -268,6 +293,23 @@ def test_a_card_payment_becomes_one_transfer(home):
     home.run("rows")
     home.run("transfers")
     assert home.text() == after
+
+
+def test_transfer_keeps_escaped_bank_ids_with_semicolons(home):
+    home.file("checking.qfx", qfx([("20300212", "-50.00", "a&quot;x;b", "ONEBANK AUTOPAY")], "-50.00"))
+    home.file("one.qfx", qfx([("20300210", "50.00", r"c\&quot;y;d", "PAYMENT")], "50.00", "2222"))
+    home.config(CHECKING, CARD)
+
+    assert home.run("rows") == []
+    assert home.run("transfers") == []
+    (entry,) = home.entries()
+    assert [p.meta["bank_id"] for p in entry.postings] == ['a"x;b', r'c\"y;d']
+
+    history = home.root / "history" / "2030.beancount"
+    after = history.read_bytes()
+    assert home.run("rows") == []
+    assert home.run("transfers") == []
+    assert history.read_bytes() == after
 
 
 @pytest.mark.parametrize("change", [
@@ -566,6 +608,18 @@ def test_refuses_to_lose_a_comment(home):
     ledger = ledger_edit.Ledger(home.root / "main.beancount")
     with pytest.raises(ledger_edit.EditError, match="comment"):
         ledger.delete(ledger.transactions[0])
+
+
+@pytest.mark.parametrize("bank_id", [r'"a\"b"', r'"a\\"'])
+def test_refuses_a_comment_after_an_escaped_bank_id(home, bank_id):
+    home.ledger('2030-01-02 * "Acme" ""\n  Assets:Bank:Checking  -5 USD\n'
+                f'    bank_id: {bank_id}  ; keep "this note"\n  Expenses:Food\n')
+    ledger = ledger_edit.Ledger(home.root / "main.beancount")
+    (txn,) = ledger.transactions
+    with pytest.raises(ledger_edit.EditError, match="can't copy this label"):
+        ledger.labels(txn.postings[0])
+    with pytest.raises(ledger_edit.EditError, match="comment"):
+        ledger.delete(txn)
 
 
 def test_command_reports_a_problem_without_a_traceback(home, capsys):

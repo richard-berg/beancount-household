@@ -82,6 +82,13 @@ def test_a_stub_replaces_its_deposits(pay):
     assert not [p for p in checks.run(str(pay.main))[0] if "label" in p]
 
 
+def test_replacing_a_deposit_keeps_an_escaped_bank_id_with_a_semicolon(pay):
+    pay.ledger(MAIN.replace('"m1"', r'"a\"x;b"'), SIDE)
+    assert pay.run() == []
+    (entry,) = pay.entries()
+    assert entry.postings[0].meta["bank_id"] == 'a"x;b'
+
+
 def test_entering_a_stub_twice_changes_nothing(pay):
     pay.ledger(MAIN, SIDE)
     pay.run()
