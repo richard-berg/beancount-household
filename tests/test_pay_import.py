@@ -82,6 +82,30 @@ def test_a_stub_replaces_its_deposits(pay):
     assert not [p for p in checks.run(str(pay.main))[0] if "label" in p]
 
 
+def test_replacing_a_deposit_keeps_an_escaped_bank_id_with_a_semicolon(pay):
+    pay.ledger(MAIN.replace('"m1"', r'"a\"x;b"'), SIDE)
+    assert pay.run() == []
+    (entry,) = pay.entries()
+    assert entry.postings[0].meta["bank_id"] == 'a"x;b'
+
+
+def test_replacing_a_deposit_refuses_a_comment_after_multiline_text(pay):
+    header = '2030-01-14 * "Acme" "Direct\n' + r'  deposit" ; raw a\"x;b marked "ok"'
+    pay.ledger(header + "\n" + MAIN.split("\n", 1)[1], SIDE)
+    history = pay.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(ledger_edit.EditError, match="comment"):
+        pay.run()
+    assert history.read_bytes() == before
+
+
+def test_replacing_a_deposit_allows_a_semicolon_inside_multiline_text(pay):
+    pay.ledger(MAIN.replace('"ACME DIRECT DEP" "ACME DIRECT DEP"', '"Acme" "Direct\n  deposit; Acme"'), SIDE)
+    assert pay.run() == []
+    (entry,) = pay.entries()
+    assert entry.postings[0].meta["bank_text"] == "Acme Direct deposit; Acme"
+
+
 def test_entering_a_stub_twice_changes_nothing(pay):
     pay.ledger(MAIN, SIDE)
     pay.run()
