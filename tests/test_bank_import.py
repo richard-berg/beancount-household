@@ -295,6 +295,37 @@ def test_a_card_payment_becomes_one_transfer(home):
     assert home.text() == after
 
 
+@pytest.fixture
+def owner_home(home):
+    main = home.root / "main.beancount"
+    main.write_text('plugin "beancount_household.plugins.owner"\n' + main.read_text())
+    accounts = home.root / "accounts.beancount"
+    accounts.write_text(ACCOUNTS.replace('  number: "0000001111"', '  owner: "joint"\n  number: "0000001111"'))
+    two_halves(home)
+    return home
+
+
+def test_joining_copies_only_authored_owners(owner_home):
+    home = owner_home
+    home.ledger(home.text().replace('    bank_id: "k1"', '    bank_id: "k1"\n    owner: "mine"'))
+    assert home.run("transfers") == []
+    (entry,) = home.entries()
+    assert [(p.meta["bank_id"], p.meta["owner"]) for p in entry.postings] == [("c1", "joint"), ("k1", "mine")]
+    assert [line for line in home.text().splitlines() if "owner:" in line] == ['    owner: "mine"']
+
+
+@pytest.mark.parametrize("gap", ["", "    ; keep this label\n"])
+def test_owner_plugin_does_not_hide_an_authored_owner_on_a_discarded_posting(owner_home, gap):
+    home = owner_home
+    posting = "Expenses:Uncategorized  50.00 USD"
+    home.ledger(home.text().replace(posting, posting + f'\n{gap}    owner: "joint"'))
+    history = home.root / "history" / "2030.beancount"
+    before = history.read_bytes()
+    with pytest.raises(ledger_edit.EditError if gap else bank_import.ImportProblem, match="owner"):
+        home.run("transfers")
+    assert history.read_bytes() == before
+
+
 def test_transfer_keeps_escaped_bank_ids_with_semicolons(home):
     home.file("checking.qfx", qfx([("20300212", "-50.00", "a&quot;x;b", "ONEBANK AUTOPAY")], "-50.00"))
     home.file("one.qfx", qfx([("20300210", "50.00", r"c\&quot;y;d", "PAYMENT")], "50.00", "2222"))

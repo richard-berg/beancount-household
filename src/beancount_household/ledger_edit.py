@@ -10,6 +10,7 @@ import os
 import re
 from collections import defaultdict
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from beancount import loader
 from beancount.core import data, getters
 from beancount.parser import lexer
 
+from . import labels
 from .household import reserved
 
 HEADER = re.compile(r"(\d{4}-\d\d-\d\d\s+)([*!]|txn)(?=\s|$)")
@@ -88,6 +90,8 @@ class Ledger:
         texts = {f: Path(f).read_bytes().decode("utf-8") for f in self.files}
         self._windows = {f for f, t in texts.items() if t.count("\n") == t.count("\r\n") > 0}  # put back when writing
         self._lines = {f: lines(t.replace("\r\n", "\n") if f in self._windows else t) for f, t in texts.items()}
+        self._owner_plugin = any(module == "beancount_household.plugins.owner" for module, _ in options["plugin"])
+        self._postings_without_owner: dict[str, set[int]] = {}
         self._changed: dict[tuple[str, int], str] = {}
         self._after: dict[tuple[str, int], list[str]] = defaultdict(list)
         self._deleted: set[tuple[str, int]] = set()
@@ -99,6 +103,7 @@ class Ledger:
     def labels(self, item) -> dict[str, str]:
         """Copy labels as typed only when we can account for every parsed label."""
         name, n = item.meta["filename"], item.meta["lineno"]
+        source_line = n
         if isinstance(item, data.Transaction) and not _safe_to_replace(self._lines[name][n - 1]):
             # The first logical EOL points to the line after the whole payee and narration.
             _, start, end = self.block(item)
@@ -116,8 +121,17 @@ class Ledger:
                 raise EditError(f"{name}:{n + 1}: can't copy this label safely; tidy it by hand first")
             out[m[1]] = m[2].strip()
             n += 1
-        # Tags and links can interrupt a label list. Defaults and plugins can also add labels.
         parsed = {key for key in item.meta if not reserved(key)}
+        if self._owner_plugin and isinstance(item, data.Posting) and "owner" in parsed and "owner" not in out:
+            # A comment can interrupt the label list. Check the original posting before treating owner as generated.
+            if name not in self._postings_without_owner:
+                source = BytesIO("".join(self._lines[name]).encode("utf-8"))
+                self._postings_without_owner[name] = {
+                    line for _, line, place, fields in labels._scopes(source)
+                    if place == "posting" and not any(field.key == "owner" for field in fields)
+                }
+            if source_line in self._postings_without_owner[name]:
+                parsed.remove("owner")
         if mismatch := parsed ^ out.keys():
             keys = ", ".join(sorted(mismatch))
             raise EditError(f"{name}:{item.meta['lineno']}: can't copy {keys} safely; put labels directly under the header or posting")
