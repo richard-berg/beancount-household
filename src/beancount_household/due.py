@@ -3,6 +3,9 @@
 An item has steps, each with a date. A step can wait for another one, and stays quiet until that one is done.
 A repeating item holds one period at a time. Finishing or skipping it moves that period to `history` and brings up the next.
 The commands in due_commands.py are the way to edit the file. Every read and write goes through `validate`.
+
+The file holds plans, not money that has moved. Balances and counted progress come from the ledger each time: due_ledger.py
+adds them to a copy, under keys that `validate` refuses, so they can't be saved by mistake.
 """
 
 import calendar
@@ -16,14 +19,18 @@ import re
 import tempfile
 from decimal import ROUND_CEILING, Decimal
 from fractions import Fraction
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from beancount.core import account
 
 VERSION = 1
-FILE_KEYS = ("version", "monthly_spending", "items")
-ITEM_KEYS = ("id", "name", "owner", "amount", "source", "state", "waiting_on", "reason", "repeats", "steps", "history")
-STEP_KEYS = ("id", "type", "text", "date", "day", "unconfirmed", "held", "target", "kind", "progress", "progress_on", "after", "done")
+FILE_KEYS = ("version", "monthly_spending", "ledger", "items")
+ITEM_KEYS = ("id", "name", "owner", "amount", "source", "group", "link", "account", "state", "waiting_on", "reason", "repeats",
+             "steps", "history")
+STEP_KEYS = ("id", "type", "text", "date", "day", "unconfirmed", "held", "target", "kind", "counts_account", "counts_from",
+             "progress", "progress_on", "after", "done")
 PERIOD_KEYS = ("steps", "skipped")  # one finished or skipped period
-PAST_KEYS = ("id", "date", "day", "progress", "progress_on", "done")  # what a period changes about a step
+PAST_KEYS = ("id", "date", "day", "counts_from", "progress", "progress_on", "done")  # what a period changes about a step
 TYPES = ("opens", "do by", "expires", "expect by", "hold until", "check")
 STATES = ("unconfirmed", "planned", "in progress", "waiting", "arrived", "given up")
 DEADLINES = ("do by", "expires", "check")
@@ -40,6 +47,7 @@ RELATIVE = re.compile(r"\+([1-9]\d{0,2})([dwm])", re.ASCII)
 UNITS = {"d": "day", "w": "week", "m": "month"}
 AMOUNT = re.compile(r"\d+(\.\d\d)?", re.ASCII)
 SLUG = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+LINK = re.compile(r"[A-Za-z0-9/._-]+")
 
 
 class DueError(ValueError):
@@ -115,27 +123,58 @@ def validate(data):
     if not isinstance(data, dict) or not {"version", "items"} <= set(data) <= set(FILE_KEYS) or not isinstance(data["items"], list):
         raise DueError('expected {"version": 1, "items": [...]}')
     check_amount(data, "monthly_spending")
+    _check_ledger_path(data)
     if data["version"] != VERSION:
         raise DueError(f"version {data['version']!r} isn't supported, only {VERSION}")
     seen = set()
+    links: dict[str, str] = {}
     for n, item in enumerate(data["items"], 1):
         name = item.get("name") if isinstance(item, dict) else None
         try:
             check_item(item)
             if item["id"] in seen:
                 raise DueError(f"another item already has the id {item['id']!r}")
+            if item.get("link") in links:
+                raise DueError(f"{links[item['link']]} already has the link {item['link']!r}")
         except DueError as e:
             raise DueError(f"{name or f'item {n}'}: {e}") from None
         seen.add(item["id"])
+        if "link" in item:
+            links[item["link"]] = item["name"]
+
+
+def _check_ledger_path(data):
+    _check_text(data, "ledger")
+    path = data.get("ledger", "main.beancount")
+    if PurePosixPath(path).is_absolute() or PureWindowsPath(path).anchor or PureWindowsPath(path).drive or "\\" in path:
+        raise DueError(f"ledger must be a path from the list's folder, with forward slashes, not {path!r}")
+
+
+def _check_link(item):
+    """Money others owe is in the ledger: in transactions with this link, on this account."""
+    if ("link" in item) != ("account" in item):
+        raise DueError("a link needs an account, and an account needs a link")
+    if "link" not in item:
+        return
+    if not isinstance(item["link"], str) or not LINK.fullmatch(item["link"]):
+        raise DueError(f"link {item['link']!r} must be a Beancount link without the ^, such as acme-dinner")
+    _check_account(item, "account")
+    if not item["account"].startswith("Assets:"):
+        raise DueError(f"account {item['account']!r} must be under Assets:")
+    if "amount" in item:
+        raise DueError("can't have both an amount and a link, because the ledger has the amount")
+    if "repeats" in item:
+        raise DueError("can't repeat and have a link, because one link would cover every period")
 
 
 def check_item(item):
     _check_keys(item, ITEM_KEYS, ("id", "name", "owner", "state", "steps"))
-    for key in ("name", "owner", "source", "waiting_on", "reason"):
+    for key in ("name", "owner", "source", "group", "waiting_on", "reason"):
         _check_text(item, key)
     if not isinstance(item["id"], str) or not SLUG.fullmatch(item["id"]):
         raise DueError(f"id {item['id']!r} must be lowercase words joined by hyphens")
     check_amount(item, "amount")
+    _check_link(item)
     state = item["state"]
     if state not in STATES:
         raise DueError(f"unknown state {state!r}; use one of: {', '.join(STATES)}")
@@ -153,6 +192,8 @@ def check_item(item):
     for n, step in enumerate(item["steps"], 1):
         try:
             _check_step(step)
+            if "repeats" in item and "counts_from" in step and not DAY.fullmatch(step["date"]):
+                raise DueError("counts from the ledger on a repeating item, so it needs a fixed date, not a time after another step")
             if "repeats" in item and "day" not in step and month_end_unclear(step["date"], REPEATS[item["repeats"]]):
                 raise DueError(f"{step['date']} ends its month; say if later ones should end theirs too, with --month-end yes or no")
             if step["id"] in ids:
@@ -200,6 +241,12 @@ def _check_text(record, key):
         raise DueError(f"{key} must be one line of text, not {value!r}")
 
 
+def _check_account(record, key):
+    value = record.get(key, "Assets:Owed")
+    if not isinstance(value, str) or not account.is_valid(value):
+        raise DueError(f"{key} {value!r} must be a full account name, such as Assets:Owed")
+
+
 def check_amount(record, key, zero=False):
     value = record.get(key, "1")
     if not isinstance(value, str) or not AMOUNT.fullmatch(value) or not (zero or Decimal(value)):
@@ -238,8 +285,15 @@ def _check_step(step, past=False):
     if "progress" in step:
         parse_day(step["progress_on"])
         check_amount(step, "progress", zero=True)
+    if "counts_from" in step and parse_day(step["counts_from"]) > (parse_day(date) if DAY.fullmatch(date) else datetime.date.max):
+        raise DueError(f"counts_from {step['counts_from']} is after its date, {date}")
     if past:
         return
+    if ("counts_account" in step) != ("counts_from" in step):
+        raise DueError("counts_account needs counts_from, and counts_from needs counts_account")
+    if "counts_account" in step and "target" not in step:
+        raise DueError("only a step with a target can count from the ledger")
+    _check_account(step, "counts_account")
     check_amount(step, "target")
     if ("target" in step) != ("kind" in step) or ("progress" in step and "target" not in step):
         raise DueError("a target needs a kind, and a kind or progress needs a target")
@@ -352,7 +406,7 @@ def _period_changed(item, past):
             return True
         expected = past[step["id"]].copy()
         _move(expected, REPEATS[item["repeats"]])
-        if step["date"] != expected["date"] or step.get("day") != expected.get("day"):
+        if any(step.get(key) != expected.get(key) for key in ("date", "day", "counts_from")):
             return True
     return False
 
@@ -365,6 +419,8 @@ def _move(step, months):
         step["date"] = str(shift(parse_day(step["date"] + "-01"), months, "m"))[:7]
         return
     day = parse_day(step["date"])
+    if "counts_from" in step:
+        step["counts_from"] = str(day + datetime.timedelta(days=1))
     wanted = step.pop("day", day.day)
     first = shift(day.replace(day=1), months, "m")
     step["date"] = str(first.replace(day=min(wanted, calendar.monthrange(first.year, first.month)[1])))
@@ -413,8 +469,13 @@ def open_targets(data, today):
 
 
 def describe_target(step, day, today):
-    done = f"{money(step['progress'])} of {money(step['target'])} as of {step['progress_on']}" if "progress" in step else (
-        f"{money(step['target'])} target, no progress entered")
+    if "progress" in step:
+        source = "from the ledger" if step.get("counted") else "typed"
+        done = f"{source}: {money(step['progress'])} of {money(step['target'])} as of {step['progress_on']}"
+    else:
+        done = f"{money(step['target'])} target, no progress entered"
+    if step.get("uncovered"):
+        done += " (the ledger doesn't cover it yet)"
     remaining, days = left(step), (day - today).days
     if not remaining:
         return f"{done}; reached, so mark it done"
@@ -477,6 +538,12 @@ def find_item(data, text):
     raise DueError(f"{text!r} matches several items: {', '.join(i['id'] for i in hits)}")
 
 
+def new_id(name, taken):
+    """An id made from a name, with a number if it's taken."""
+    base = "-".join(re.findall(r"[a-z0-9]+", name.lower())) or "item"
+    return next(i for i in (base, *(f"{base}-{n}" for n in range(2, len(taken) + 3))) if i not in taken)
+
+
 def is_blocked(item, step):
     return "after" in step and "done" not in find_step(item, step["after"])
 
@@ -524,8 +591,12 @@ def describe_state(item):
     return item["state"] + {"waiting": f" on {item.get('waiting_on')}", "given up": f": {item.get('reason')}"}.get(item["state"], "")
 
 
+def _owed(item):
+    return item["owed"].summary() if "owed" in item else "needs the ledger"
+
+
 def _details(item):
-    amount = money(item["amount"]) if "amount" in item else "no amount"
+    amount = _owed(item) if "link" in item else money(item["amount"]) if "amount" in item else "no amount"
     repeats = [f"repeats {item['repeats']}".replace("membership", "by membership")] if "repeats" in item else []
     return [describe_state(item), amount, item["owner"], item.get("source", "no source"), *repeats]
 
@@ -579,6 +650,8 @@ def view(data, today, everything=False):
             date = f"{day}{'?' if 'unconfirmed' in step else ' '} {_when(step, day, today):>12}"
             what = f"{item['name']}: {step['type']}, {step['text']}  [{item['id']} {step['id']}]"
             lines = [f"  {date}  {what}", f"{'':28}{', '.join(details)}"]
+            if "owed" in item:
+                lines += [f"{'':28}{line}" for line in item["owed"].lines()]
             if "target" in step:
                 lines.append(f"{'':28}{describe_target(step, day, today)}")
             if (missed := periods_missed(item, today)) > 1:
@@ -605,12 +678,20 @@ def view(data, today, everything=False):
 def show_item(item):
     """Everything about one item, as text."""
     out = [f"{item['name']}  [{item['id']}]", f"  {', '.join(_details(item))}"]
+    if "group" in item:
+        out.append(f"  Group: {item['group']}")
+    if "link" in item:
+        out.append(f"  In the ledger: ^{item['link']} on {item['account']}")
+    if "owed" in item:
+        out += [f"  {line}" for line in item["owed"].lines()]
     for s in item["steps"]:
         notes = [f"holding {money(s['held'])}"] if "held" in s else []
         if "target" in s:
             notes.append(f"{s['kind']} target {money(s['target'])}")
         if "progress" in s:
-            notes.append(f"{money(s['progress'])} as of {s['progress_on']}")
+            notes.append(f"{money(s['progress'])} as of {s['progress_on']}, {'from the ledger' if s.get('counted') else 'typed'}")
+        if "counts_account" in s:
+            notes.append(f"counts {s['counts_account']} from {s['counts_from']}")
         if "done" in s:
             notes.append(f"done {s['done']}")
         elif "after" in s and not RELATIVE.fullmatch(s["date"]):

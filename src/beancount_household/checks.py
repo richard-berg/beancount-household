@@ -14,7 +14,7 @@ from pathlib import Path
 
 from beancount.core import data
 
-from . import household, labels, ledger_edit, loans, status
+from . import due, due_ledger, household, labels, ledger_edit, loans, status
 
 IDS = ("ace_id", "paystub", "bank_id")  # each value may appear once. On a posting, a bank_id is only compared within its account
 OPTIONAL = ("guessed_categories", "missing_parts", "waiting_for_details")  # shown when there are any; fail only if a limit is set
@@ -70,6 +70,21 @@ def ledger_problems(entries, settings=None):
     return errors, counts
 
 
+def due_problems(ledger, entries):
+    """Accounts that the dated list beside this ledger names, but the ledger doesn't open."""
+    path = Path(ledger).with_name("due.json")
+    if not path.is_file():
+        return []
+    try:
+        listed = due.load(path)
+    except (due.DueError, OSError) as e:
+        return [str(e)]
+    named = due_ledger.path_of(path, listed)
+    if named is not None and named.resolve() != Path(ledger).resolve():
+        return []  # it goes with another ledger
+    return due_ledger.unopened(listed["items"], {e.account for e in entries if isinstance(e, data.Open)})
+
+
 def file_problems(root):
     """Look through the files git would commit for source documents and secrets."""
     files = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root, capture_output=True, check=True)
@@ -104,6 +119,7 @@ def run(ledger, limits_file=None, settings_file=None):
             problems.append(f"{error.source.get('filename', '?')}:{error.source.get('lineno', '?')}: {error.message}")
     more, counts = ledger_problems(entries, settings)
     problems += more
+    problems += due_problems(ledger, entries)
     limits = tomllib.loads(Path(limits_file).read_text(encoding="utf-8")) if limits_file else {}
     notes = []
     for name in sorted(set(counts) | set(limits)):

@@ -142,6 +142,8 @@ Unknown sections, extra fields and attempts to replace built-in labels fail the 
 | account | An account opened in the ledger, such as `Expenses:Music` or `"Expenses:Music"` |
 | business | A business key such as `"music"`, or `"none"` even without settings |
 
+`owed_account = "Assets:Owed"`, above any section, is where [`due shared`](#money-in-the-ledger) keeps what others owe.
+
 ## Business costs
 
 List each business in [household.toml](examples/household.toml). A purchase is an ordinary entry with labels.
@@ -230,7 +232,8 @@ Add a `[[place]]` in `import.toml` that sends the payments to the `loan_waiting`
 ## What's due
 
 `due` keeps one list of things with dates: refunds, card credits, signup offers, premiums, tax deadlines. It's a JSON file,
-`due.json`, kept beside your ledger. It needs no imports. You don't edit the file by hand; these commands do:
+`due.json`, kept beside your ledger. It holds plans, never money that has moved. You don't edit the file by hand; these
+commands do:
 
 | Command | What it does |
 |---|---|
@@ -241,6 +244,10 @@ Add a `[[place]]` in `import.toml` that sends the payments to the `loan_waiting`
 | `due change ITEM [STEP]` | Changes an item, or one step, such as `due change acme 4 --date 2030-09-15` |
 | `due step ITEM TYPE DATE TEXT` | Adds a step |
 | `due progress ITEM AMOUNT` | Enters the total so far toward a target |
+| `due shared DATE AMOUNT PAYEE DESCRIPTION` | Records a cost others owe part of, [in the ledger](#money-in-the-ledger) and the list |
+| `due paid ITEM AMOUNT --by NAME --to ACCOUNT` | Records what someone paid back, in the ledger |
+| `due statement GROUP` | Prints what one group owes, to send them |
+| `due ledger PATH` | Remembers which ledger goes with the list |
 | `due skip ITEM [REASON]` | Skips this period of a repeating item, or every period already over with `--missed` |
 | `due limit AMOUNT` | Sets how much a month you can put toward spending targets |
 | `due calendar [FILE.ics]` | Writes a calendar file to import |
@@ -262,13 +269,62 @@ A `do by` or `expires` step can have a target that counts `spending`, a `credit`
 left, what that means each week, and the date of the progress you entered. It warns when open spending targets need more in
 the next 30 days than your limit, and adds up the money tied up in holds.
 
+### Money in the ledger
+
+The list can show who still owes you, and how far along a target is, from the ledger. It's worked out each time and never
+saved in `due.json`. First say which ledger, and where to keep what others owe:
+
+    due ledger main.beancount       # kept relative to the list; none forgets it
+
+Put `owed_account = "Assets:Owed"` at the top of `household.toml`, above any `[section]`,
+and open that account in the ledger.
+
+**Shared costs.** Give the full cost and each person's share. The rest is your part, and goes to the category:
+
+    due shared 2030-02-01 120 "Acme Diner" "Dinner for three" --paid-from Liabilities:Cards:Example5 \
+      --category Expenses:Dining --share Pat 40 --share Kim 40 --owner Sam --by 2030-03-01 --group Friends
+    due paid dinner 25 --by Pat --to Assets:Checking --on 2030-02-06
+    due statement friends
+
+- `shared` and `paid` each add one entry to its year's file, marked `!` until the bank's record arrives. They never change
+  another entry. `shared` also adds an item to the list. If either file can't be written, both stay as they were.
+- The entry and the item share a link, such as `^dinner-for-three`. To follow a cost that's already in the ledger, give its
+  entry a link and each share a `from: "Pat"`, then run `due change ITEM --link dinner --account Assets:Owed`.
+- `paid` refuses more than the person has left. If the ledger already shows more paid than owed, the list says "overpaid".
+- When nothing is left, the list says to mark it done. It never does that itself.
+- A statement has only names, costs, shares, payments and what's left, for items with money left. `--all` adds those paid in
+  full. Warnings are printed separately, as errors are. `due change ITEM --group NAME` puts an item in a group.
+
+**Targets.** Name the account to add up, and the first day that counts:
+
+    due change card 1 --counts-account Liabilities:Cards:Example5 --counts-from 2030-01-15
+
+| Kind | What counts, through the step's date |
+|---|---|
+| `spending` | Purchases, less returns. Card payments and transfers don't count |
+| `deductible` | Everything added to the account, less what was taken back |
+| `credit` | Only what came out of the account, such as `Income:Credits` |
+
+- Tag an entry `#not-counted` to leave it out, such as a fee that an offer excludes.
+- The progress is dated by the account's last entry. If you typed a newer figure with `due progress`, that one is used. The
+  list says which it is.
+- When an item repeats, counting starts again the day after the old date.
+
+Entries dated after today, and amounts not in US dollars, aren't counted. If the ledger is missing or has errors, the list
+still shows, with a warning. `--no-ledger` skips reading it once. An account the ledger doesn't open is a problem, with exit
+code 1, and `check` reports it too.
+
+### Calendar
+
 `due calendar` writes `due.ics` beside the list, with an all-day event for each step that isn't waiting for another. Import
 it into your calendar app, and import a new one after changes. Events keep their IDs, so apps that match on them update the
 event instead of adding another. A finished step stays, renamed "Done: ...", because an import can't remove events. Try it
 in a separate calendar first, since apps differ.
 
 Amounts are left out, even one typed in a name or step, if it's written like money or matches an amount in the item. The
-command lists any titles that still have a number. The source is copied as you typed it.
+command lists any titles that still have a number. The source is copied as you typed it. Nothing is read from the ledger.
+
+### From a script
 
 Scripts can skip the questions. This is the start of the offer in `examples/due.json`:
 
@@ -276,7 +332,8 @@ Scripts can skip the questions. This is the start of the offer in `examples/due.
     due step acme do-by 2030-03-15 "open the account" --after 1
     due step acme do-by 45d "move in 5000" --after 2
 
-To look around: `uv run beancount-household due --file examples/due.json show --today 2030-02-08`
+To look around: `uv run beancount-household due --file examples/due.json show --today 2030-02-08`. It goes with the small
+ledger in `examples/shared`.
 
 ## Moving from AceMoney
 

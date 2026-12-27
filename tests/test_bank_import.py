@@ -562,3 +562,21 @@ def test_a_purchase_entered_first_keeps_its_labels_when_the_bank_record_arrives(
     capsys.readouterr()
     assert cli.main(["business", "report", "2030", *ledger]) == 0
     assert "$25" in (out := capsys.readouterr().out) and "not confirmed" not in out
+
+
+def test_a_shared_cost_and_its_repayment_match_the_bank_records(home):
+    (home.root / "household.toml").write_text('statements = ["Assets:Bank", "Liabilities"]\nowed_account = "Assets:Owed"\n')
+    with (home.root / "accounts.beancount").open("a") as f:
+        f.write("2030-01-01 open Assets:Owed\n")
+    file, day = ["--file", str(home.root / "due.json")], ["--today", "2030-02-08"]
+    assert cli.main(["due", "ledger", str(home.root / "main.beancount"), *file]) == 0
+    assert cli.main(["due", "shared", "2030-02-01", "120", "Acme Diner", "Dinner", "--paid-from", "Liabilities:Cards:One", "--category",
+                     "Expenses:Food", "--share", "Pat", "80", "--owner", "Sam", "--by", "2030-03-01", *file, *day]) == 0
+    assert cli.main(["due", "paid", "dinner", "80", "--by", "Pat", "--to", "Assets:Bank:Checking", *file, *day]) == 0
+    home.file("one.qfx", qfx([("20300203", "-120.00", "a", "ACME DINER 0042")], "-120.00", "2222"))
+    home.file("checking.qfx", qfx([("20300209", "80.00", "b", "TRANSFER FROM PAT")], "80.00"))
+    home.config(CARD, CHECKING)
+    home.run("rows")
+    cost, repayment = home.entries()
+    assert (cost.postings[0].meta["bank_id"], repayment.postings[0].meta["bank_id"]) == ("a", "b")
+    assert [p.meta["from"] for p in cost.postings if p.account == "Assets:Owed"] == ["Pat"] and cost.links == repayment.links == {"dinner"}

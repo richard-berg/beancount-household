@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from beancount import loader
-from beancount.core import data
+from beancount.core import data, getters
 
 HEADER = re.compile(r"(\d{4}-\d\d-\d\d\s+)([*!]|txn)(?=\s|$)")
 LABEL = re.compile(r"\s+([a-z][\w-]*):\s*(.*)")
@@ -38,6 +38,11 @@ def load(main: str):
 def quote(text) -> str:
     """Text as a Beancount string, on one line."""
     return '"' + re.sub(r"\s+", " ", (text or "").replace("\\", "/").replace('"', "'")).strip() + '"'
+
+
+def quote_exact(text: str) -> str:
+    """Text as a Beancount string, exactly as typed. `quote` swaps quotes and backslashes instead."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def money(amount) -> str:
@@ -84,6 +89,18 @@ class Ledger:
             out[m[1]] = m[2].strip()
             n += 1
         return out
+
+    def require_open(self, account: str, day: date) -> None:
+        opened, closed = getters.get_account_open_close(self.entries).get(account, (None, None))
+        if not opened or opened.date > day or (closed and closed.date < day):
+            raise EditError(f"{account} isn't open on {day}")
+
+    def similar(self, account: str, amount, day: date, days: int) -> list[str]:
+        """Notes about entries with the same amount on this account around this day. One may be the same thing."""
+        moves = f"takes {money(-amount)} from" if amount < 0 else f"puts {money(amount)} in"
+        return [f"note: {t.meta['filename']}:{t.meta['lineno']} already {moves} this account on {t.date}. "
+                "If that's the same one, keep only one" for t in self.transactions
+                if abs((t.date - day).days) <= days and any(p.account == account and p.units.number == amount for p in t.postings)]
 
     # -- edits --
 

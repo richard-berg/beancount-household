@@ -1,4 +1,8 @@
 # Copy this optional file beside the main ledger, or use check main.beancount --settings PATH.
+
+# Where `due shared` puts what others owe you. It goes above the first [section].
+# owed_account = "Assets:Owed"
+
 # A business needs a name and owner. Its key uses lowercase words joined
 # by hyphens. Write business: "music" on a transaction or posting.
 # The key "none" is reserved for entries with no business.
