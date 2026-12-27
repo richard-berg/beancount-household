@@ -418,10 +418,11 @@ class ReconcilePlan:
 
 
 def balance_day(s: Source) -> date:
-    """Beancount checks a balance at the start of the day. A row already posted that day moves the check to the next one."""
+    """Beancount checks at the start of the day. Only a row posted on the balance date moves the check to the next day."""
     assert s.balance_date is not None
-    last = max((r.date for r in s.rows), default=date.min)
-    return max(s.balance_date, last + timedelta(1) if last > date.min else last)
+    if any(r.date == s.balance_date for r in s.rows):
+        return s.balance_date + timedelta(days=1)
+    return s.balance_date
 
 
 def plan_reconcile(ledger: Ledger, sources: list[Source], settings: household.Household) -> ReconcilePlan:
