@@ -15,6 +15,7 @@ from typing import Any
 
 from beancount import loader
 from beancount.core import data, getters
+from beancount.parser import lexer
 
 HEADER = re.compile(r"(\d{4}-\d\d-\d\d\s+)([*!]|txn)(?=\s|$)")
 LABEL = re.compile(r"\s+([a-z][\w-]*):\s*(.*)")
@@ -96,6 +97,15 @@ class Ledger:
     def labels(self, item) -> dict[str, str]:
         """The labels written under a transaction or posting, as typed. Plugins can add others that aren't in the file."""
         name, n = item.meta["filename"], item.meta["lineno"]
+        if isinstance(item, data.Transaction) and not _safe_to_replace(self._lines[name][n - 1]):
+            # The first logical EOL points to the line after the whole payee and narration.
+            _, start, end = self.block(item)
+            for kind, line, _, _ in lexer.lex_iter_string("".join(self._lines[name][start:end])):
+                if kind == "error":
+                    raise EditError(f"{name}:{n}: can't read the transaction header safely; tidy it by hand first")
+                if kind == "EOL":
+                    n = start + line - 1
+                    break
         out = {}
         while n < len(self._lines[name]) and (m := LABEL.match(self._lines[name][n])):
             if m[1] in out or not _safe_to_replace(m[2]):

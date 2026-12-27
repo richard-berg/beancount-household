@@ -106,6 +106,18 @@ def test_replacing_a_deposit_allows_a_semicolon_inside_multiline_text(pay):
     assert entry.postings[0].meta["bank_text"] == "Acme Direct deposit; Acme"
 
 
+def test_replacing_a_deposit_keeps_a_transaction_bank_id_after_multiline_text(pay):
+    pay.ledger('''2030-01-14 * "Acme" "Direct
+  deposit; Acme"
+  bank_id: "m1"
+  Assets:Bank:Main  600.00 USD
+  Income:Uncategorized:Pay  -600.00 USD
+''', SIDE)
+    assert pay.run() == []
+    (entry,) = pay.entries()
+    assert entry.postings[0].meta["bank_id"] == "m1"
+
+
 def test_entering_a_stub_twice_changes_nothing(pay):
     pay.ledger(MAIN, SIDE)
     pay.run()
