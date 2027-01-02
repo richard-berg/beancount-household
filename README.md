@@ -364,3 +364,29 @@ All test data is made up. See `AGENTS.md` for the rules.
 ## License
 
 MIT. Beancount, which most of these tools import, is GPL-2.0; keep that in mind if you distribute them together.
+
+### Collecting data before import
+
+On Windows, run these commands in a private interactive terminal as the user who will collect the data.
+Use a separate Windows profile for each household. Setup saves one credential set per provider in Windows
+Credential Manager. Running setup again replaces existing credentials. Never paste credentials into a shell command.
+
+1. Connect institutions in SimpleFIN Bridge and generate a setup token. Run
+   `uv run python -m beancount_household.feeds claim` and enter the token at the hidden prompt.
+2. Run `uv run python -m beancount_household.feeds simplefin` daily. It requests 30 days including pending
+   transactions and extends the window after a long interruption. Check the first response against the expected
+   accounts. Subsequent missing accounts or provider errors cause a nonzero exit and preserve the last complete
+   checkpoint. A successful fetch alone cannot establish freshness or completeness.
+3. For a synthetic Plaid Item use `uv run python -m beancount_household.feeds sandbox-setup` with a client ID
+   and Sandbox secret, then `uv run python -m beancount_household.feeds sandbox`. This bypasses Link in Sandbox.
+   Repeat capture after history becomes available. Treat all pages as provisional.
+
+Raw responses are sensitive. Keep the printed folders under `%LOCALAPPDATA%\BeancountHousehold` private.
+For offline inspection use `uv run python -m beancount_household.feeds replay PATH_TO_ACCOUNTS_JSON`.
+No command installs a schedule or changes the ledger.
+
+For a dedicated downloads folder use `uv run python -m beancount_household.inbox import.toml`
+with the existing bank settings. Configure one file pattern per route and move completed files only into
+the folder. Check account identifiers, especially CSV files that rely on filenames. The command fingerprints
+and previews rows. Activity gaps can include idle periods. Verify coverage against statements before using
+the existing bank write commands.
