@@ -126,7 +126,7 @@ def bridge_url(url: str, claim: bool = False) -> Request:
     return Request(origin + u.path.rstrip("/") + "/accounts", headers={**headers, "Authorization": "Basic " + auth})
 
 
-def report(raw: bytes, expected: set[str]) -> set[str]:
+def report(raw: bytes, expected: set[str], details: dict[str, Any] | None = None) -> set[str]:
     body = json.loads(raw)
     accounts = body["accounts"]
     seen: set[str] = set()
@@ -165,27 +165,75 @@ def report(raw: bytes, expected: set[str]) -> set[str]:
             len(holdings) if isinstance(holdings, list) else "?",
             *problems,
         )
+        if details is not None:
+            activity = (
+                [r["posted"] for r in rows if isinstance(r, dict) and type(r.get("posted")) is int and not r.get("pending")]
+                if isinstance(rows, list)
+                else []
+            )
+            details[key] = {"issues": problems, "balance_date": stamp, "activity": max(activity, default=None)}
         issues.update(problems)
     if issues:
         raise Problem("Snapshot retained for review. Last complete capture unchanged. Check: " + ", ".join(sorted(issues)))
     for missing in sorted(expected - seen):
         print(missing[:12], "missing")
-    if body.get("errors") or body.get("error-messages") or not seen or expected - seen:
+    if body.get("errors") or body.get("error-messages") or body.get("errlist") or not seen or expected - seen:
         raise Problem("Incomplete response. Check provider connections. Last complete capture unchanged.")
     return seen
+
+
+def index_capture(root: Path, run: Path, now: int, start: int) -> None:
+    """Advance independent capture dates, never infer a ledger reconciliation."""
+    state = root / "last-complete.json"
+    stats = root / "coverage.json"
+    prior = json.loads(stats.read_bytes())["accounts"] if stats.exists() else {}
+    previous = json.loads(state.read_bytes()) if state.exists() else {}
+    expected = set(previous.get("accounts", [])) | set(prior)
+    raw = (run / "accounts.json").read_bytes()
+    body = json.loads(raw)
+    outage = bool(body.get("errors") or body.get("error-messages") or body.get("errlist"))
+    details: dict[str, Any] = {}
+    problem = None
+    try:
+        report(raw, expected, details)
+    except Problem as exc:
+        problem = exc
+    for key in sorted(expected | set(details)):
+        item = prior.setdefault(key, {})
+        current = details.get(key, {"issues": ["missing"]})
+        item["issues"] = current["issues"]
+        if outage:
+            item["issues"].append("provider error")
+        if not item["issues"]:
+            item["last_capture"] = now
+            item["balance_date"] = current["balance_date"]
+            item["last_activity"] = max(item.get("last_activity") or 0, current["activity"] or 0) or None
+    record = {"time": now, "start": start, "accounts": prior, "run": run.name, "provider_error": outage}
+    save(run / "coverage.json", json.dumps(record).encode())
+    save(stats, json.dumps(record).encode())
+    if problem:
+        raise problem
+    record["accounts"] = sorted(details)
+    save(state, json.dumps(record).encode())
 
 
 def simplefin(root: Path, run: Path) -> None:
     state = root / "last-complete.json"
     previous = json.loads(state.read_bytes()) if state.exists() else {}
     now = int(time.time())
-    start = min(now - 30 * 86400, previous.get("time", now) - 7 * 86400)
+    desired = min(now - 30 * 86400, previous.get("time", now) - 7 * 86400)
+    start = max(desired, now - 89 * 86400)
     req = bridge_url(vault("simplefin"))
     req.full_url += f"?start-date={start}&pending=1"
+    # Reserve three attempts before network I/O, including failed or interrupted runs.
+    if sum(p.stat().st_mtime >= now - 86400 for p in root.glob("*/requested")) >= 8:
+        raise Problem("Daily capture request budget exhausted. Retry after the oldest run expires.")
+    (run / "requested").touch(exist_ok=False)
     raw = request(req, True)
     save(run / "accounts.json", raw)
-    keys = report(raw, set(previous.get("accounts", [])))
-    save(state, json.dumps({"time": now, "start": start, "accounts": sorted(keys), "run": run.name}).encode())
+    if start > desired:
+        raise Problem("Snapshot retained. Backfill the gap beyond the provider window before advancing coverage.")
+    index_capture(root, run, now, start)
 
 
 def plaid(endpoint: str, **args: Any) -> bytes:
@@ -203,6 +251,10 @@ def investments(run: Path) -> None:
     accounts = {a["account_id"] for a in data["accounts"] if a["type"] == "investment"}
     if not accounts or not isinstance(data["holdings"], list) or not isinstance(data["securities"], list):
         raise Problem("Missing investment holdings coverage")
+    securities = {s["security_id"] for s in data["securities"]}
+    for holding in data["holdings"]:
+        if holding["account_id"] not in accounts or not holding.get("security_id") or holding["security_id"] not in securities:
+            raise Problem("Holding lacks a known account or security. Check Sandbox coverage.")
     end = date.today()
     seen: set[str] = set()
     total = None
@@ -217,11 +269,16 @@ def investments(run: Path) -> None:
         )
         save(run / f"activity-{offset}.json", page)
         result = json.loads(page)
+        if result.get("item", {}).get("error"):
+            raise Problem("Sandbox Item needs attention. Reconnect the existing Item before retrying.")
+        securities.update(s["security_id"] for s in result.get("securities", []))
         count = result["total_investment_transactions"]
         if type(count) is not int or (total is not None and total != count):
             raise Problem("History changed while paging. Retry.")
         total = count
         for row in result["investment_transactions"]:
+            if row.get("security_id") is not None and row["security_id"] not in securities:
+                raise Problem("Activity references an unknown security. Retry with complete instrument data.")
             key = row["investment_transaction_id"]
             if not key or key in seen or row["account_id"] not in accounts:
                 raise Problem("Overlapping page or unknown investment account")

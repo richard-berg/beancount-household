@@ -390,3 +390,26 @@ with the existing bank settings. Configure one file pattern per route and move c
 the folder. Check account identifiers, especially CSV files that rely on filenames. The command fingerprints
 and previews rows. Activity gaps can include idle periods. Verify coverage against statements before using
 the existing bank write commands.
+
+### Account refresh and overlap review
+
+Each SimpleFIN run records an anonymized coverage.json beside the response. The copy at the capture root
+tracks last capture, provider balance timestamp and latest observed posted activity separately.
+A missing account or invalid account currency holds that account back. Provider-wide errors hold all accounts
+back. A partial run exits with a failure and leaves the last complete checkpoint unchanged. Use one scheduler
+per credential. Each run reserves three attempts, with eight runs per rolling day. A long interruption beyond
+the supported window saves the recent response and requires a separate historical backfill.
+
+For a read-only comparison run
+`uv run python -m beancount_household.feed_preview routes.toml main.beancount FIRST_JSON SECOND_JSON`.
+Use the full SHA-256 hex digest of each provider account ID as the key. Only explicitly mapped USD cash accounts
+with role `preview` enter the comparison. Other roles are `review`, `positions` and `unmatched`.
+Dates are UTC for screening. A possible overlap means the ledger has an equal amount within six days.
+Neither a possible overlap nor an unmatched row authorizes a write. Pending IDs count separately.
+
+```toml
+[[source]]
+key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+account = "Assets:Bank:Acme"
+role = "preview"
+```
